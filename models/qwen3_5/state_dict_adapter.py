@@ -26,9 +26,7 @@ from typing import Any
 
 import torch
 
-
 from .model import Qwen35Model
-
 
 _NO_HF_COUNTERPART = (".moe.expert_bias_E",)
 _NO_HF_PREFIXES = ("mtp_layers.",)
@@ -97,6 +95,7 @@ class Qwen35StateDictAdapter:
             "model.visual.patch_embed.proj.bias": "vision_encoder.patch_embed.bias",
             # Position embeddings
             "model.visual.pos_embed.weight": "vision_encoder.pos_embed",
+            "model.visual.cls_token": "vision_encoder.cls_token",  # RadioVisionEncoder only
             # Vision transformer blocks (HF: blocks, TT: layers)
             "model.visual.blocks.{}.norm1.weight": "vision_encoder.layers.{}.norm1.weight",
             "model.visual.blocks.{}.norm1.bias": "vision_encoder.layers.{}.norm1.bias",

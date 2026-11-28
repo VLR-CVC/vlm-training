@@ -14,7 +14,6 @@ from itertools import cycle
 import time
 from pathlib import Path
 
-from transformers import AutoProcessor
 
 from torch.distributed.elastic.multiprocessing.errors import record
 from torch.distributed.checkpoint.state_dict import _init_optim_state
@@ -23,7 +22,7 @@ from torch.profiler import record_function
 
 # data imports
 from megatron.energon import get_train_dataset, get_loader, get_savable_loader, WorkerConfig
-from data.task_encoder_factory import apply_chat_template, build_task_encoder
+from data.task_encoder_factory import apply_chat_template, build_processor, build_task_encoder
 
 # training imports
 from train.config_manager import ConfigManager
@@ -163,9 +162,8 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
         )
         self.pad_token_id = self.tokenizer.pad_token_id
 
-        self.processor = AutoProcessor.from_pretrained(
-            processor_dir,
-            max_pixels=self.data_args.max_pixels,
+        self.processor = build_processor(
+            processor_dir, self.hf_config, max_pixels=self.data_args.max_pixels
         )
         apply_chat_template(self.processor, self.training_args.chat_template)
 

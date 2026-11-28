@@ -51,8 +51,10 @@ def build_meta(
             f"num_mtp_layers={num_mtp_layers} is only implemented for Qwen3.5; "
             f"this config is {model_type!r}"
         )
-    if image_positions != "mrope" and model_type != "elliot_vlm":
-        raise ValueError(f"image_positions={image_positions!r} needs model_type 'elliot_vlm'")
+    if image_positions != "mrope" and model_type not in ("elliot_vlm", "elliot_next"):
+        raise ValueError(
+            f"image_positions={image_positions!r} needs model_type 'elliot_vlm' or 'elliot_next'"
+        )
     if attention_kind and model_type != "qwen3_5_text":
         raise ValueError(
             f"attention_kind={attention_kind!r} needs model_type 'qwen3_5_text'; "
@@ -74,6 +76,11 @@ def build_meta(
         from models.elliot.configs import elliot_config_from_hf
 
         config = elliot_config_from_hf(config_path, **kwargs, image_positions=image_positions)
+    elif model_type == "elliot_next":
+        from models.elliot_next.configs import apply_parallelism_config as parallelism
+        from models.elliot_next.configs import elliot_next_config_from_hf
+
+        config = elliot_next_config_from_hf(config_path, **kwargs, image_positions=image_positions)
     elif model_type == "qwen3_vl":
         from models.qwen3_vl.configs import apply_parallelism_config as parallelism
         from models.qwen3_vl.configs import qwen3_vl_config_from_hf

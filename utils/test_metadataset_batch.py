@@ -24,9 +24,7 @@ def main():
     ap.add_argument("train_args", nargs=argparse.REMAINDER, help="after --: train_qwen.py arguments")
     a = ap.parse_args()
 
-    from transformers import AutoProcessor
-
-    from data.task_encoder_factory import apply_chat_template, build_task_encoder
+    from data.task_encoder_factory import apply_chat_template, build_processor, build_task_encoder
     from megatron.energon import WorkerConfig, get_loader, get_train_dataset
     from models.qwen3_5.configs import resolve_model_config
     from train.config import Config
@@ -36,16 +34,16 @@ def main():
     config = ConfigManager(Config).parse_args(train_args)
     d, t = config.data, config.training
 
-    processor_dir = t.model_dir if t.processor_dir == "NULL" else t.processor_dir
-    processor = AutoProcessor.from_pretrained(processor_dir, max_pixels=d.max_pixels)
-    apply_chat_template(processor, t.chat_template)
-
     config_path = resolve_model_config(config.model.model_config, t.model_dir, config.model.use_model_dir_config)
     hf_config = json.loads(Path(config_path).read_text())
     if hf_config.get("model_type") == "elliot_vlm":
         from models.elliot.configs import qwen_style_hf_config
 
         hf_config = qwen_style_hf_config(hf_config)
+
+    processor_dir = t.model_dir if t.processor_dir == "NULL" else t.processor_dir
+    processor = build_processor(processor_dir, hf_config, max_pixels=d.max_pixels)
+    apply_chat_template(processor, t.chat_template)
     vision_config = hf_config.get("vision_config")
     spatial_merge_size = vision_config["spatial_merge_size"] if vision_config else None
 

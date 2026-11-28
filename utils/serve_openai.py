@@ -6,14 +6,16 @@ Serves `/health` and `/v1/chat/completions` (greedy only) so the unchanged eval 
 that talks to `vllm serve` can be pointed at another inference engine:
 
 - `hf`:   transformers `Qwen3_5ForConditionalGeneration.generate` (sdpa).
-- `ours`: this repo's training model (`models/qwen3_5`), greedy decoding without a KV
-          cache: the prompt is embedded once (vision tower included), then every step
-          reruns the decoder over prompt + generated tokens.
+- `ours`: this repo's training model (`models/qwen3_5`, `models/elliot_next`), greedy
+          decoding without a KV cache: the prompt is embedded once (vision tower included),
+          then every step reruns the decoder over prompt + generated tokens. ElliotNext
+          (`elliot_next`) is `ours` only (transformers has no class for it).
 
 Preprocessing mirrors `vllm serve` as used by the eval: the model dir's chat template
 renders the request messages as given, images come from the data URLs, and the HF
 processor resizes them with `--mm-processor-kwargs` (the eval's min/max pixels).
-Generation stops at <|im_end|> or <|endoftext|> and decodes with special tokens skipped.
+Generation stops at <|im_end|>, <|endoftext|>, <end_of_turn>, or <eos> (whichever the
+tokenizer has) and decodes with special tokens skipped.
 Requests are served one at a time.
 """
 
@@ -26,7 +28,7 @@ import json
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -35,26 +37,29 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-STOP_TOKENS = ("<|im_end|>", "<|endoftext|>")
+STOP_TOKENS = ("<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<eos>")
 PAD_TO = 512
-
 
 def load_image(url: str) -> Image.Image:
     if not url.startswith("data:"):
         raise ValueError("only data: URLs are supported")
     return Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).convert("RGB")
 
-
 class Engine:
     def __init__(self, args):
-        from transformers import AutoProcessor
+        from data.task_encoder_factory import build_processor
 
         self.args = args
         self.dtype = getattr(torch, args.dtype)
         self.dev = torch.device("cuda")
-        self.proc = AutoProcessor.from_pretrained(args.model)
+        cfg = json.loads((Path(args.model) / "config.json").read_text())
+        if args.engine == "hf" and cfg.get("model_type") == "elliot_next":
+            raise SystemExit("transformers has no elliot_next model: use --engine ours")
+        self.proc = build_processor(args.model, cfg)
         tok = self.proc.tokenizer
-        self.stop_ids = {tok.convert_tokens_to_ids(t) for t in STOP_TOKENS}
+        ids = {tok.eos_token_id, *(tok.convert_tokens_to_ids(t) for t in STOP_TOKENS)}
+        self.stop_ids = ids - {None, tok.unk_token_id}
+        self.pad_id = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
         self.mm_kwargs = json.loads(args.mm_processor_kwargs) if args.mm_processor_kwargs else {}
         if args.engine == "hf":
             from transformers import Qwen3_5ForConditionalGeneration
@@ -64,14 +69,14 @@ class Engine:
         else:
             from models.qwen3_5.checkpoint import build_meta, load_hf, materialize
 
-            model = build_meta(args.model, seq_len=args.max_model_len)
-            materialize(model, self.dev)
+            model = build_meta(args.model, seq_len=args.max_model_len,
+                               image_positions=args.image_positions)
+            model.to(self.dtype)
+            materialize(model, "cpu")
             load_hf(model, args.model)
-            for p in model.parameters():
-                p.data = p.data.to(self.dtype)
+            model.to(self.dev)
             model.retie_weights()
             self.model = model.eval()
-            cfg = json.loads((Path(args.model) / "config.json").read_text())
             self.image_id, self.video_id = cfg["image_token_id"], cfg["video_token_id"]
             self.merge = cfg["vision_config"]["spatial_merge_size"]
 
@@ -119,13 +124,16 @@ class Engine:
         ids = inputs["input_ids"][0]
         grid = inputs.get("image_grid_thw")
         pv = inputs.get("pixel_values")
-        x = m._prepare_multimodal_embeds(
-            ids, pixel_values=pv.to(self.dtype) if pv is not None else None,
-            grid_thw=grid,
-            special_tokens={"image_id": self.image_id})
+        pv = pv.to(self.dtype) if pv is not None else None
+        special = {"image_id": self.image_id}
+        # Qwen3VLModel family (ElliotNext) embeds inside forward, with no embeddings-in path
+        # ponytail: so it reruns the vision tower every step; embed once if serving gets slow
+        rerun = not hasattr(m, "_prepare_multimodal_embeds")
+        vision = {"pixel_values": pv, "grid_thw": grid, "special_tokens": special} if pv is not None else {}
+        if not rerun:
+            x = m._prepare_multimodal_embeds(ids, pixel_values=pv, grid_thw=grid, special_tokens=special)
         new: list[int] = []
-        pad_id = self.proc.tokenizer.convert_tokens_to_ids("<|endoftext|>")
-        with self._embeddings_in() as emb:
+        with nullcontext() if rerun else self._embeddings_in() as emb:
             for _ in range(max_new):
                 all_ids = torch.cat([ids, ids.new_tensor(new)]) if new else ids
                 n = all_ids.shape[0]
@@ -133,24 +141,28 @@ class Engine:
                 # padding cannot change the logits at position n-1, and the kernels
                 # see a few lengths instead of a new one (and a new autotune) per step.
                 pad = -n % PAD_TO
-                ids_p = torch.cat([all_ids, all_ids.new_full((pad,), pad_id)])
-                x_p = torch.cat([x, emb(ids_p[n:])]) if pad else x
+                ids_p = torch.cat([all_ids, all_ids.new_full((pad,), self.pad_id)])
                 mrope = mrope_positions(
                     ids_p.cpu(), torch.tensor([0, n + pad]),
                     grid.cpu() if grid is not None else None,
                     image_token_id=self.image_id, video_token_id=self.video_id,
                     spatial_merge_size=self.merge).to(self.dev)
                 pos = torch.arange(n + pad, device=self.dev)
-                inp, _, extra = m.preprocess_inputs(
-                    {"input": x_p, "labels": ids_p, "positions": pos, "mrope_positions": mrope})
+                batch = {"labels": ids_p, "positions": pos, "mrope_positions": mrope}
+                if rerun:
+                    batch.update(input=ids_p, **vision)
+                else:
+                    batch["input"] = torch.cat([x, emb(ids_p[n:])]) if pad else x
+                inp, _, extra = m.preprocess_inputs(batch)
                 logits = m(inp, **extra)
-                nxt = int(logits[n - 1].float().argmax())
+                # real vocab only: padded LM-head rows (ElliotNext) are not tokens
+                nxt = int(logits[n - 1, : len(self.proc.tokenizer)].float().argmax())
                 new.append(nxt)
                 if nxt in self.stop_ids:
                     break
-                x = torch.cat([x, emb(ids.new_tensor([nxt]))])
+                if not rerun:
+                    x = torch.cat([x, emb(ids.new_tensor([nxt]))])
         return new
-
 
 def main():
     ap = argparse.ArgumentParser()
@@ -161,6 +173,8 @@ def main():
     ap.add_argument("--port", type=int, default=8001)
     ap.add_argument("--max-model-len", type=int, default=32768)
     ap.add_argument("--mm-processor-kwargs", default="")
+    ap.add_argument("--image-positions", default="mrope", choices=["mrope", "1d"],
+                    help="the run's model.image_positions (ElliotVL / ElliotNext)")
     args = ap.parse_args()
     if args.dtype == "float32":
         torch.backends.cuda.matmul.allow_tf32 = False

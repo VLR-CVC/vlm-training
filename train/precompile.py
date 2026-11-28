@@ -202,6 +202,8 @@ def synthetic_batch(
     tokens = torch.randint(
         0, 1000, (seq_len,), generator=generator, dtype=torch.long
     )
+    # filler must never be the image id: small ids (Prelude's 7) fall inside [0, 1000)
+    tokens[tokens == image_token_id] = image_token_id + 1
     at = 0
     for _ in range(images):
         tokens[at : at + per_image] = image_token_id

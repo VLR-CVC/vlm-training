@@ -183,9 +183,12 @@ class PackedBatchEncoder(TaskEncoder):
         self.assistant_prefix = self.tokenizer.encode(assistant_prefix, add_special_tokens=False)
         self.label_turn_newline = label_turn_newline
         self.EOS_token = self.tokenizer.eos_token_id
-        self.turn_end_token = self.tokenizer.convert_tokens_to_ids("<|im_end|>")
-        if self.turn_end_token is None or self.turn_end_token == self.tokenizer.unk_token_id:
-            self.turn_end_token = self.EOS_token
+        self.turn_end_token = self.EOS_token
+        for candidate in ("<|im_end|>", "<end_of_turn>"):
+            tid = self.tokenizer.convert_tokens_to_ids(candidate)
+            if tid is not None and tid != self.tokenizer.unk_token_id:
+                self.turn_end_token = tid
+                break
         self._skipped = self._seen = 0
 
     cookers = COOKERS

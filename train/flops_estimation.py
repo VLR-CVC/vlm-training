@@ -22,13 +22,18 @@ class FlopsModel:
     text_attn_pair: float
     vision_per_patch: float  # ViT: attention projections + MLP
     vision_attn_pair: float
+    local_text_attn_pair: float = 0.0  # sliding-window decoder layers
+    sliding_window: int = 0
 
     def batch_flops(
         self, positions: torch.Tensor, grid_thw: torch.Tensor | None
     ) -> torch.Tensor:
         """FLOPs for one micro-batch, as a device scalar"""
         total = positions.numel() * self.dense_per_token
-        total = total + self.text_attn_pair * (positions.to(torch.float64) + 1).sum()
+        keys = positions.to(torch.float64) + 1
+        total = total + self.text_attn_pair * keys.sum()
+        if self.local_text_attn_pair > 0.0 and self.sliding_window > 0:
+            total = total + self.local_text_attn_pair * keys.clamp(max=self.sliding_window + 1).sum()
         if grid_thw is not None:
             patches = grid_thw.prod(-1).to(torch.float64)
             total = total + self.vision_per_patch * patches.sum()
@@ -48,7 +53,7 @@ def build_flops_model(hf_config: dict, layer_types: list[str] | None = None) -> 
         else None,
     )
     model_type = hf_config["model_type"]
-    if model_type == "qwen3_vl":
+    if model_type in ("qwen3_vl", "elliot_next"):
         return _qwen3_vl_flops(model_config)
     if model_type in ("qwen3_5", "qwen3_5_text", "qwen3_5_moe"):
         return _qwen3_5_flops(model_config)
@@ -117,18 +122,29 @@ def _vision_terms(vision) -> tuple[float, float]:
 def _qwen3_vl_flops(model_config) -> FlopsModel:
     text = model_config.text
     num_layers = text.num_hidden_layers
-    # Qwen3-VL attention has no output gate; the text MLP is SwiGLU (gate/up/down).
+    vocab_size = getattr(text, "padded_vocab_size", text.vocab_size)
+    # Qwen3-VL / ElliotNext attention has no output gate; the text MLP is SwiGLU (gate/up/down).
     dense = num_layers * (
         _attn_proj_flops(text.head_dim, text.num_attention_heads, text.num_key_value_heads,
                          text.hidden_size)
         + _mlp_flops(text.hidden_size, text.intermediate_size, swiglu=True)
-    ) + _logits_flops(text.hidden_size, text.vocab_size)
+    ) + _logits_flops(text.hidden_size, vocab_size)
     vision_per_patch, vision_attn_pair = _vision_terms(model_config.vision)
+    per_layer_pair = _attn_pair_flops(text.head_dim, text.num_attention_heads)
+    interval = int(getattr(text, "full_attention_interval", 1) or 1)
+    sliding_window = int(getattr(text, "sliding_window", 0) or 0)
+    if interval > 1 and sliding_window > 0:
+        num_global = sum(1 for i in range(num_layers) if (i + 1) % interval == 0)
+        num_local = num_layers - num_global
+    else:
+        num_global, num_local, sliding_window = num_layers, 0, 0
     return FlopsModel(
         dense_per_token=dense,
-        text_attn_pair=num_layers * _attn_pair_flops(text.head_dim, text.num_attention_heads),
+        text_attn_pair=num_global * per_layer_pair,
         vision_per_patch=vision_per_patch,
         vision_attn_pair=vision_attn_pair,
+        local_text_attn_pair=num_local * per_layer_pair,
+        sliding_window=sliding_window,
     )
 
 def _qwen3_5_flops(model_config) -> FlopsModel:

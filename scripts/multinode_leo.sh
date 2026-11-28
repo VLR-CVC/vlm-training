@@ -22,6 +22,10 @@ set -eo pipefail
 source scripts/leo_env.sh
 
 nodes=( $(scontrol show hostnames "$SLURM_JOB_NODELIST") )
+# TRAIN_NODES=N trains on the first N allocated nodes only: boost_qos_bprod needs >= 2080 CPUs
+# (65 nodes), so a 64-node run asks Slurm for 65 and leaves one idle
+TRAIN_NODES="${TRAIN_NODES:-$SLURM_JOB_NUM_NODES}"
+nodes=( "${nodes[@]:0:$TRAIN_NODES}" )
 head_node=${nodes[0]}
 # Rendezvous endpoint must be the hostname: torchrun's c10d backend hosts the store only on
 # the node whose hostname matches it (an ib0 IP matched nothing; job 64103595 timed out).
@@ -51,8 +55,9 @@ echo "config $CONFIG_FILE ${TRAIN_ARGS:-}"
 nvidia-smi -i 0 --query-gpu=name,driver_version --format=csv,noheader
 python -c "import torch; print('torch', torch.__version__, torch.version.cuda, 'nccl', torch.cuda.nccl.version())"
 
-srun --cpu-bind=none torchrun \
-    --nnodes="$SLURM_JOB_NUM_NODES" \
+srun --cpu-bind=none --nodes="$TRAIN_NODES" --ntasks="$TRAIN_NODES" \
+    --nodelist="$(IFS=,; echo "${nodes[*]}")" torchrun \
+    --nnodes="$TRAIN_NODES" \
     --nproc_per_node=4 \
     --rdzv_id "$SLURM_JOB_ID" \
     --rdzv_backend c10d \

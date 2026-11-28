@@ -28,6 +28,8 @@ from models.common.nn_modules import (
     LayerNorm,
     Linear,
     PartialBiasRowwiseLinear,
+    RMSNorm,
+    SquaredReLU,
 )
 from models.common.rope import MRoPE
 from models.common.vision_encoder import VisionAttention, VisionMLP, VisionTransformerBlock
@@ -158,6 +160,18 @@ def _qwen35_moe_config(
         ),
     )
 
+def _nemotron_merger(merged: int, hidden: int, out: int, merge: int) -> PatchMerger.Config:
+    """Nemotron Omni's `mlp1`: RMSNorm(eps 1e-5) on the merged 2x2 vector, then
+    Linear(no bias) -> SquaredReLU -> Linear(no bias). `hidden` 0 -> 4x the merged width."""
+    hidden = hidden or 4 * merged
+    nobias = lambda i, o: Linear.Config(in_features=i, out_features=o, bias=False, param_init=_LINEAR_INIT)
+    return PatchMerger.Config(
+        spatial_merge_size=merge, merged_hidden_size=merged,
+        norm=RMSNorm.Config(normalized_shape=merged, eps=1e-5),
+        fc1=nobias(merged, hidden), act_fn=SquaredReLU.Config(), fc2=nobias(hidden, out),
+        postshuffle_norm=True,
+    )
+
 def _qwen35_vision_encoder_config(
     *,
     dim: int,
@@ -174,6 +188,11 @@ def _qwen35_vision_encoder_config(
     in_channels: int = 3,
     deepstack_visual_indexes: list[int] = (),
     use_rope: bool = True,
+    hidden_act: str = "gelu_pytorch_tanh",
+    pos_embed: str = "qwen",
+    num_cls_tokens: int = 10,
+    merger_style: str = "qwen",
+    merger_hidden_size: int = 0,
 ) -> Qwen35VisionEncoder.Config:
     """Build a fully-specified Qwen35VisionEncoder.Config. ``deepstack_visual_indexes``
     adds Qwen3-VL's DeepStack mergers (empty for Qwen3.5)."""
@@ -181,7 +200,19 @@ def _qwen35_vision_encoder_config(
     merged_hidden_size = dim * (spatial_merge_size**2)
     head_dim = dim // num_heads
     _norm = LayerNorm.Config(normalized_shape=dim, eps=layer_norm_eps)
-    return Qwen35VisionEncoder.Config(
+    if hidden_act not in ("gelu_pytorch_tanh", "gelu"):
+        raise ValueError(f"vision hidden_act {hidden_act!r}: want gelu_pytorch_tanh or gelu")
+    act = GELU.Config(approximate="tanh" if hidden_act == "gelu_pytorch_tanh" else "none")
+    if merger_style not in ("qwen", "nemotron"):
+        raise ValueError(f"vision merger_style {merger_style!r}: want qwen or nemotron")
+    if pos_embed == "qwen":
+        config_cls = Qwen35VisionEncoder.Config
+    elif pos_embed == "radio_cpe":  # C-RADIO: crop of the max-side resize + CLS/register tokens
+        from models.elliot_next.vision_encoder import RadioVisionEncoder
+        config_cls = partial(RadioVisionEncoder.Config, num_cls_tokens=num_cls_tokens)
+    else:
+        raise ValueError(f"vision pos_embed {pos_embed!r}: want qwen or radio_cpe")
+    return config_cls(
         dim=dim,
         num_layers=num_layers,
         num_heads=num_heads,
@@ -206,12 +237,14 @@ def _qwen35_vision_encoder_config(
             mlp=VisionMLP.Config(
                 fc1=_linear(dim, ffn_dim),
                 fc2=_partial_bias_rowwise_linear(ffn_dim, dim),
+                act_fn=act,
             ),
         ),
         rotary_pos_emb=VisionRotaryEmbedding.Config(
             dim=head_dim // 2, theta=rope_theta
         ),
-        merger=PatchMerger.Config(
+        merger=_nemotron_merger(merged_hidden_size, merger_hidden_size, out_hidden_size, spatial_merge_size)
+        if merger_style == "nemotron" else PatchMerger.Config(
             spatial_merge_size=spatial_merge_size,
             merged_hidden_size=merged_hidden_size,
             norm=LayerNorm.Config(normalized_shape=dim, eps=layer_norm_eps),
@@ -234,7 +267,7 @@ def _qwen35_vision_encoder_config(
         )
         if deepstack_visual_indexes
         else None,
-        param_init=_POS_EMBED_INIT,
+        param_init={**_POS_EMBED_INIT, "cls_token": _POS_EMBED_INIT["pos_embed"]},
     )
 
 def _qwen35_attention_config(
@@ -642,6 +675,11 @@ def qwen35_config_from_hf(
             num_position_embeddings=vc["num_position_embeddings"],
             in_channels=vc.get("in_channels", 3),
             use_rope=vc.get("use_rope", True),
+            hidden_act=vc.get("hidden_act", "gelu_pytorch_tanh"),
+            pos_embed=vc.get("pos_embed", "qwen"),
+            num_cls_tokens=vc.get("num_cls_tokens", 10),
+            merger_style=vc.get("merger_style", "qwen"),
+            merger_hidden_size=vc.get("merger_hidden_size", 0),
         )
         if with_vision
         else None,

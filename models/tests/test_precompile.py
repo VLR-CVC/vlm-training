@@ -8,6 +8,7 @@ precompile specs have to be checked, or a bad default silently trains on garbage
 during warmup.
 """
 
+import pytest
 import torch
 
 from train.precompile import DEFAULT_SPECS, spec_fits, synthetic_batch
@@ -18,11 +19,11 @@ IMAGE_TOKEN_ID = 151655
 SEQ_LEN = 32768
 
 
-def build(images, patches, docs, seq_len=SEQ_LEN):
+def build(images, patches, docs, seq_len=SEQ_LEN, image_token_id=IMAGE_TOKEN_ID):
     return synthetic_batch(
         images, patches, docs,
         seq_len=seq_len,
-        image_token_id=IMAGE_TOKEN_ID,
+        image_token_id=image_token_id,
         vocab_size=151936,
         patch_dim=PATCH_DIM,
         spatial_merge_unit=MERGE_UNIT,
@@ -102,15 +103,17 @@ def _runs(t, val):
     return int(((m == 1) & (torch.cat([torch.zeros(1, dtype=torch.int8), m[:-1]]) == 0)).sum())
 
 
-def test_one_placeholder_run_per_image():
+@pytest.mark.parametrize("image_token_id", [IMAGE_TOKEN_ID, 7])  # 7: Prelude / ElliotNext
+def test_one_placeholder_run_per_image(image_token_id):
     """`models/common/multimodal.py:47` rejects any other layout.
 
     Regression: job 1897947 died here, with all images in one block and stray
-    image_token_id values drawn at random from the full vocab.
+    image_token_id values drawn at random from the full vocab; Leonardo 65440733-5
+    with Prelude's image id 7 drawn as random filler from [0, 1000).
     """
     for images, patches, docs in DEFAULT_SPECS:
-        batch = build(images, patches, docs)
-        assert _runs(batch["input"], IMAGE_TOKEN_ID) == images, f"{images} images"
+        batch = build(images, patches, docs, image_token_id=image_token_id)
+        assert _runs(batch["input"], image_token_id) == images, f"{images} images"
 
 
 def test_short_seq_len_drops_oversized_specs():

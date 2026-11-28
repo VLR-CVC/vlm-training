@@ -1,0 +1,30 @@
+{#- Native ElliotNext chat template using OpenEuroLLM Prelude-Base's own special tokens:
+    <start_of_turn> / <end_of_turn> for turns,
+    <start_of_image><image_soft_token><end_of_image> for images,
+    <start_of_image><unused_0><end_of_image> for videos (expanded with timestamps by Qwen3VLProcessor). -#}
+{%- macro render(content) -%}
+    {%- if content is string -%}
+        {{- content -}}
+    {%- else -%}
+        {%- set ns = namespace(vis='', txt='') -%}
+        {%- for item in content -%}
+            {%- if item.type == 'image' or 'image' in item or 'image_url' in item -%}
+                {%- set ns.vis = ns.vis ~ '<start_of_image><image_soft_token><end_of_image>\n' -%}
+            {%- elif item.type == 'video' or 'video' in item -%}
+                {%- set ns.vis = ns.vis ~ '<start_of_image><unused_0><end_of_image>\n' -%}
+            {%- elif 'text' in item -%}
+                {%- set ns.txt = ns.txt ~ item.text -%}
+            {%- endif -%}
+        {%- endfor -%}
+        {{- ns.vis ~ ns.txt -}}
+    {%- endif -%}
+{%- endmacro -%}
+{%- set system = render(messages[0].content) if messages[0].role == 'system' else '' -%}
+{{- '<start_of_turn>system\n' ~ (system or 'You are a helpful assistant.') ~ '<end_of_turn>\n' -}}
+{%- for m in messages if m.role != 'system' -%}
+    {%- if m.role == 'user' -%}
+        {{- ('\n' if not loop.first else '') ~ '<start_of_turn>user\n' ~ render(m.content) ~ '<end_of_turn>\n<start_of_turn>assistant\n' -}}
+    {%- elif m.role == 'assistant' -%}
+        {{- render(m.content) ~ '<end_of_turn>' -}}
+    {%- endif -%}
+{%- endfor -%}

@@ -201,7 +201,7 @@ def _set_qwen35_layer_sharding(
             enable_sp=enable_sp,
         )
 
-    if layer_cfg.moe is not None:
+    if getattr(layer_cfg, "moe", None) is not None:
         set_moe_sharding_config(
             layer_cfg.moe,
             enable_ep=enable_ep,
@@ -262,7 +262,8 @@ def _set_vision_encoder_sharding(ve_cfg: "Qwen35VisionEncoder.Config") -> None:
     Norms are Replicate. pos_embed is Replicate via state_shardings.
     """
     ve_cfg.sharding_config = ShardingConfig(
-        state_shardings={"pos_embed": SpmdType({DP: spmd.R, TP: spmd.I})},
+        state_shardings={"pos_embed": SpmdType({DP: spmd.R, TP: spmd.I}),
+                         "cls_token": SpmdType({DP: spmd.R, TP: spmd.I})},  # RadioVisionEncoder only
         out_src_shardings=SpmdType({DP: spmd.V, TP: spmd.I}),
         out_dst_shardings=SpmdType({DP: spmd.V, TP: spmd.R}),
     )

@@ -183,6 +183,27 @@ class GELU(nn.GELU, Module):
     def __init__(self, config: Config):
         super().__init__(approximate=config.approximate)
 
+class SquaredReLU(Module):
+    """relu(x)^2 (Nemotron-H / Nemotron Omni vision projector)."""
+    @dataclass(kw_only=True, slots=True)
+    class Config(Module.Config):
+        pass
+
+    def __init__(self, config: Config):
+        super().__init__()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.square(torch.relu(x))
+
+class RMSNorm(nn.RMSNorm, Module):
+    @dataclass(kw_only=True, slots=True)
+    class Config(Module.Config):
+        normalized_shape: int
+        eps: float = 1e-5
+
+    def __init__(self, config: Config):
+        super().__init__(config.normalized_shape, eps=config.eps)
+
 class LayerNorm(nn.LayerNorm, Module):
     @dataclass(kw_only=True, slots=True)
     class Config(Module.Config):

@@ -1,12 +1,14 @@
 """DCP checkpoint of a training run -> HF safetensors snapshot.
 
-    python utils/dcp_to_hf.py <checkpoint-step-N dir> <base HF snapshot> <out dir>
+    python utils/dcp_to_hf.py <checkpoint-step-N dir> <base HF snapshot> <out dir> [model config.json]
 
 Replaces the key-prefix conversion scripts for this model: torchtitan's module
 tree splits HF's fused tensors (GDN in_proj_qkv / conv1d, ViT qkv) and renames
 modules, so the state-dict adapter does the conversion. The base snapshot gives
 the model config and supplies every non-weight file (config, tokenizer, templates).
-Single process, CPU.
+Pass the run's `model.model_config` when the base snapshot's config is not the trained
+model's (ElliotNext: the base is the text-only Prelude snapshot): the model is built from
+it and it is written as the export's config.json. Single process, CPU.
 """
 
 import json
@@ -22,8 +24,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from models.qwen3_5.checkpoint import build_meta, materialize, state_dict_adapter
 
-def convert(ckpt_dir: Path, base: Path, out: Path, dtype: torch.dtype = torch.bfloat16) -> None:
-    model = build_meta(base, seq_len=1024)  # seq_len only sizes RoPE caches
+def convert(
+    ckpt_dir: Path, base: Path, out: Path, config: Path | None = None,
+    dtype: torch.dtype = torch.bfloat16,
+) -> None:
+    model = build_meta(config or base, seq_len=1024)  # seq_len only sizes RoPE caches
     materialize(model, "cpu")
     model_sd = model.state_dict()
     # the trainer saves {"model": model, ...}; DCP loads a matching nested dict
@@ -40,6 +45,14 @@ def convert(ckpt_dir: Path, base: Path, out: Path, dtype: torch.dtype = torch.bf
         # weights come from the checkpoint: skip the base's shards and their index
         if f.is_file() and f.suffix != ".safetensors" and f.name != "model.safetensors.index.json":
             shutil.copy2(f, out / f.name)
+    if config is not None:
+        shutil.copy2(config, out / "config.json")
+    exported_cfg = json.loads((out / "config.json").read_text())
+    if exported_cfg.get("model_type") == "elliot_next":
+        from models.elliot_next.processor import DEFAULT_CHAT_TEMPLATE
+
+        if DEFAULT_CHAT_TEMPLATE.is_file():
+            shutil.copy2(DEFAULT_CHAT_TEMPLATE, out / "chat_template.jinja")
     name = "model.safetensors"
     save_file(hf_sd, str(out / name), metadata={"format": "pt"})
     total = sum(v.numel() * v.element_size() for v in hf_sd.values())
@@ -48,4 +61,4 @@ def convert(ckpt_dir: Path, base: Path, out: Path, dtype: torch.dtype = torch.bf
     print(f"wrote {len(hf_sd)} tensors, {total / 2**30:.2f} GiB -> {out}")
 
 if __name__ == "__main__":
-    convert(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
+    convert(*map(Path, sys.argv[1:5]))
