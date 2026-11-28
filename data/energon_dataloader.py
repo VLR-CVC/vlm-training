@@ -1,7 +1,11 @@
-from megatron.energon import TaskEncoder, stateless, SkipSample
-from megatron.energon.flavors.webdataset.sample_decoder import SampleDecoder
+from megatron.energon import SampleDecoder, TaskEncoder, stateless, SkipSample
 from megatron.energon.task_encoder.base import get_stateless
 from megatron.energon.wrappers.packing_dataset import PackingDataset
+
+try:
+    from megatron.energon import PackedSamplesOutput as _PackedSamplesOutput
+except ImportError:
+    _PackedSamplesOutput = None
 
 from megatron.energon.edataclass import edataclass
 from megatron.energon.flavors.base_dataset import Sample
@@ -12,7 +16,8 @@ from PIL import Image
 
 from data.cookers import COOKERS, EnergonSample
 from train.logger import logger
-from data.model_batch import mrope_positions
+from data.model_batch import fold_video_frames, mrope_positions
+from data.video_decode import decode_video_frames
 
 def _tar_members_end(path, offset: int) -> int:
     """Byte offset where the tar members starting at `offset` stop: the first
@@ -138,7 +143,8 @@ class PackedBatchEncoder(TaskEncoder):
 
     # PIL image decode (uint8 [0,255]); avoids the float[0,1] -> double-rescale ->
     # near-blank image bug with the HF processor. See utils/diff_image_preprocessing.py.
-    decoder = SampleDecoder(image_decode="pil")
+    # av_decode="AVDecoder" returns Energon's lazy AVDecoder for online video decoding.
+    decoder = SampleDecoder(image_decode="pil", av_decode="AVDecoder", video_decode_audio=False)
 
     def __init__(
         self,
@@ -150,6 +156,9 @@ class PackedBatchEncoder(TaskEncoder):
         video_token_id: int,
         spatial_merge_size: int,
         max_image_size: int,
+        video_fps: float = 2.0,
+        video_max_frames: int = 32,
+        video_max_side: int = 448,
         loss_unit: str = "token",
         loss_sqrt: bool = False,
         assistant_prefix: str = "<|im_start|>assistant\n",
@@ -157,6 +166,9 @@ class PackedBatchEncoder(TaskEncoder):
     ):
         super().__init__()
         self.max_image_size = max_image_size
+        self.video_fps = video_fps
+        self.video_max_frames = video_max_frames
+        self.video_max_side = video_max_side
         if loss_unit not in ("token", "row", "sample"):
             raise ValueError(f"loss_unit must be token, row or sample, got {loss_unit!r}")
         self.loss_unit, self.loss_sqrt = loss_unit, loss_sqrt
@@ -235,8 +247,43 @@ class PackedBatchEncoder(TaskEncoder):
             images = [cap_image_size(sample.image, self.max_image_size)]
         else:
             images = None
+        video_kwargs = {}
+        if sample.videos:
+            from transformers.video_utils import VideoMetadata
+            decoded_videos = []
+            video_metadata = []
+            for v in sample.videos:
+                if "decoder" in v:
+                    try:
+                        frames, eff_fps = decode_video_frames(
+                            v["decoder"],
+                            fps=float(v.get("fps", self.video_fps)),
+                            max_frames=int(v.get("max_frames", self.video_max_frames)),
+                            max_side=self.video_max_side,
+                            start=v.get("start"),
+                            end=v.get("end"),
+                        )
+                    except Exception as e:
+                        raise self._skip(sample, f"video decode failed: {type(e).__name__}: {e}")
+                    frames = [cap_image_size(f, self.max_image_size) for f in frames]
+                else:
+                    frames = [cap_image_size(f, self.max_image_size) for f in v["frames"]]
+                    eff_fps = float(v["fps"])
+                decoded_videos.append(frames)
+                video_metadata.append(
+                    VideoMetadata(
+                        total_num_frames=len(frames),
+                        fps=eff_fps,
+                        frames_indices=list(range(len(frames))),
+                    )
+                )
+            video_kwargs = {
+                "videos": decoded_videos,
+                "video_metadata": video_metadata,
+                "do_sample_frames": False,
+            }
         try:
-            inputs = self.processor(text=[text], images=images, padding=False, return_tensors="pt")
+            inputs = self.processor(text=[text], images=images, padding=False, return_tensors="pt", **video_kwargs)
         except StopIteration:
             raise self._skip(sample, "more image placeholders than images")
 
@@ -257,6 +304,15 @@ class PackedBatchEncoder(TaskEncoder):
         pixel_values = inputs.get("pixel_values")
         if pixel_values is not None and pixel_values.ndim == 3:
             pixel_values = pixel_values[0]
+        if video_kwargs:
+            try:
+                input_ids, pixel_values, grid_thw = fold_video_frames(
+                    input_ids, pixel_values, grid_thw,
+                    inputs["pixel_values_videos"], inputs["video_grid_thw"],
+                    image_token_id=self.image_token_id, video_token_id=self.video_token_id,
+                )
+            except ValueError as e:
+                raise self._skip(sample, f"video fold failed: {e}")
 
         is_image = input_ids == self.image_token_id
         n_runs = int(is_image[:1].sum() + (is_image[1:] & ~is_image[:-1]).sum())
@@ -384,11 +440,14 @@ class PackedBatchEncoder(TaskEncoder):
         return samples[0]
 
 class RollingPackedBatchEncoder(PackedBatchEncoder):
-    """PackedBatchEncoder on a rolling buffer (RollingPackingDataset): one micro-batch per
-    round, the rest of the buffer waits for the next one, so only full rows leave."""
+    """PackedBatchEncoder on a rolling buffer: one micro-batch per round, the rest of the
+    buffer waits for the next one, so only full rows leave."""
 
     def build_batch(self, dataset, *, packing_buffer_size=None, worker_config, **kwargs):
-        # energon's build_batch would wrap a plain PackingDataset; wrap ours, then let it batch
+        if _PackedSamplesOutput is not None:
+            # Energon 8.0+: packing happens before build_batch; pushback is native via PackedSamplesOutput.
+            return super().build_batch(dataset, worker_config=worker_config, **kwargs)
+        # Energon 7.x: wrap our RollingPackingDataset, then let TaskEncoder batch.
         if packing_buffer_size is not None:
             dataset = RollingPackingDataset(
                 dataset,
@@ -400,7 +459,7 @@ class RollingPackedBatchEncoder(PackedBatchEncoder):
             )
         return super().build_batch(dataset, packing_buffer_size=None, worker_config=worker_config, **kwargs)
 
-    def select_samples_to_pack(self, samples: list[PackedSample]) -> list[list[PackedSample]]:
+    def select_samples_to_pack(self, samples: list[PackedSample]):
         """`rows` rows, each first-fit in arrival order (the oldest sample, then every later
         one that still fits), no length sort, so long and short samples share rows. A row's
         leftover room is smaller than every sample it passed over, so pack_selected_samples
@@ -415,6 +474,8 @@ class RollingPackedBatchEncoder(PackedBatchEncoder):
                 else:
                     rest.append(s)
             samples = rest
+        if _PackedSamplesOutput is not None:
+            return _PackedSamplesOutput(packs=[picked] if picked else [], pushback=samples)
         return [picked]
 
 class PretrainBatchEncoder(PackedBatchEncoder):
