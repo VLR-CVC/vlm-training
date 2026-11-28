@@ -2,6 +2,11 @@ from megatron.energon import SampleDecoder, TaskEncoder, stateless, SkipSample
 from megatron.energon.task_encoder.base import get_stateless
 from megatron.energon.wrappers.packing_dataset import PackingDataset
 
+try:
+    from megatron.energon import PackedSamplesOutput as _PackedSamplesOutput
+except ImportError:
+    _PackedSamplesOutput = None
+
 from megatron.energon.edataclass import edataclass
 from megatron.energon.flavors.base_dataset import Sample
 
@@ -435,11 +440,14 @@ class PackedBatchEncoder(TaskEncoder):
         return samples[0]
 
 class RollingPackedBatchEncoder(PackedBatchEncoder):
-    """PackedBatchEncoder on a rolling buffer (RollingPackingDataset): one micro-batch per
-    round, the rest of the buffer waits for the next one, so only full rows leave."""
+    """PackedBatchEncoder on a rolling buffer: one micro-batch per round, the rest of the
+    buffer waits for the next one, so only full rows leave."""
 
     def build_batch(self, dataset, *, packing_buffer_size=None, worker_config, **kwargs):
-        # energon's build_batch would wrap a plain PackingDataset; wrap ours, then let it batch
+        if _PackedSamplesOutput is not None:
+            # Energon 8.0+: packing happens before build_batch; pushback is native via PackedSamplesOutput.
+            return super().build_batch(dataset, worker_config=worker_config, **kwargs)
+        # Energon 7.x: wrap our RollingPackingDataset, then let TaskEncoder batch.
         if packing_buffer_size is not None:
             dataset = RollingPackingDataset(
                 dataset,
@@ -451,7 +459,7 @@ class RollingPackedBatchEncoder(PackedBatchEncoder):
             )
         return super().build_batch(dataset, packing_buffer_size=None, worker_config=worker_config, **kwargs)
 
-    def select_samples_to_pack(self, samples: list[PackedSample]) -> list[list[PackedSample]]:
+    def select_samples_to_pack(self, samples: list[PackedSample]):
         """`rows` rows, each first-fit in arrival order (the oldest sample, then every later
         one that still fits), no length sort, so long and short samples share rows. A row's
         leftover room is smaller than every sample it passed over, so pack_selected_samples
@@ -466,6 +474,8 @@ class RollingPackedBatchEncoder(PackedBatchEncoder):
                 else:
                     rest.append(s)
             samples = rest
+        if _PackedSamplesOutput is not None:
+            return _PackedSamplesOutput(packs=[picked] if picked else [], pushback=samples)
         return [picked]
 
 class PretrainBatchEncoder(PackedBatchEncoder):
