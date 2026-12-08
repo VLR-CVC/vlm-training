@@ -3,6 +3,7 @@
 #   cd <repo> && sbatch --nodes=2 scripts/multinode_leo.sh
 #   CONFIG_FILE=configs/leonardo/<x>.toml sbatch ... to pick another config.
 #   TRAIN_ARGS="--data.seq-len 8192 ..." sbatch ... to override config fields.
+#   TRAIN_NODES=64 sbatch --nodes=65 ... trains on the first 64 nodes only (boost_qos_bprod needs >= 65).
 # No numa_wrapper.sh: it binds rank N to NUMA node N, written for JUPITER's 4-NUMA GH200 nodes.
 #SBATCH -D .
 #SBATCH --job-name=qwen4_leo
@@ -21,11 +22,12 @@
 set -eo pipefail
 source scripts/leo_env.sh
 
-nodes=( $(scontrol show hostnames "$SLURM_JOB_NODELIST") )
+TRAIN_NODES="${TRAIN_NODES:-$SLURM_JOB_NUM_NODES}"
+nodes=( $(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n "$TRAIN_NODES") )
 head_node=${nodes[0]}
 # Rendezvous endpoint must be the hostname: torchrun's c10d backend hosts the store only on
 # the node whose hostname matches it (an ib0 IP matched nothing; job 64103595 timed out).
-echo "nodes ${nodes[*]} head $head_node job $SLURM_JOB_ID"
+echo "nodes ${nodes[*]} head $head_node job $SLURM_JOB_ID (training on $TRAIN_NODES of $SLURM_JOB_NUM_NODES)"
 
 # Per-job compile cache: kernels compiled by another job are not safe to replay
 # (numa_wrapper.sh, job 2259891 on JUPITER). Node-local /tmp, not Lustre: with
@@ -51,8 +53,8 @@ echo "config $CONFIG_FILE ${TRAIN_ARGS:-}"
 nvidia-smi -i 0 --query-gpu=name,driver_version --format=csv,noheader
 python -c "import torch; print('torch', torch.__version__, torch.version.cuda, 'nccl', torch.cuda.nccl.version())"
 
-srun --cpu-bind=none torchrun \
-    --nnodes="$SLURM_JOB_NUM_NODES" \
+srun --cpu-bind=none -N "$TRAIN_NODES" -n "$TRAIN_NODES" --nodelist="$(IFS=,; echo "${nodes[*]}")" torchrun \
+    --nnodes="$TRAIN_NODES" \
     --nproc_per_node=4 \
     --rdzv_id "$SLURM_JOB_ID" \
     --rdzv_backend c10d \
