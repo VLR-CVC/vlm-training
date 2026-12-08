@@ -34,6 +34,11 @@ def convert(ckpt_dir: Path, base: Path, out: Path, dtype: torch.dtype = torch.bf
 
     hf_sd = state_dict_adapter(model)(model.config, str(base)).to_hf(model.state_dict())
     hf_sd = {k: v.to(dtype).contiguous() for k, v in hf_sd.items()}
+    # ElliotVL snapshots store the tied lm_head as its own (identical) tensor; keep the base's key set
+    base_keys = json.loads((base / "model.safetensors.index.json").read_text())["weight_map"]
+    head, embed = "language_model.lm_head.weight", "language_model.model.embed_tokens.weight"
+    if head in base_keys and head not in hf_sd and embed in hf_sd:
+        hf_sd[head] = hf_sd[embed].clone()
 
     out.mkdir(parents=True, exist_ok=True)
     for f in base.iterdir():

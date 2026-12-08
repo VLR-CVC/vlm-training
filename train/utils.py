@@ -57,8 +57,12 @@ def set_determinism(
     torch.distributed.tensor._random.manual_seed(seed, world_mesh)
 
 def set_trainable_parts(model_args: ModelArgs, model):
+    # ElliotVL: merger.norm is SigLIP2's post_layernorm (ViT weights), frozen with the ViT as in the original recipe
+    vit_norm = "vision_encoder.merger.norm." if type(model).__name__ == "ElliotModel" else None
     for n, p in model.named_parameters():
-        if n.startswith(("vision_encoder.merger.", "vision_encoder.deepstack_mergers.")):
+        if vit_norm and n.startswith(vit_norm):
+            p.requires_grad = model_args.train_vit
+        elif n.startswith(("vision_encoder.merger.", "vision_encoder.deepstack_mergers.")):
             p.requires_grad = model_args.train_mlp
         elif n.startswith("vision_encoder."):
             p.requires_grad = model_args.train_vit

@@ -4,8 +4,10 @@
 #   OUT=$RUN_DIR/models/final FROZEN_PREFIX=model.language_model. sbatch scripts/dcp_to_hf_leo.sh
 # "Complete" = has the `.metadata` DCP writes last, so a save cut by the walltime is skipped.
 # Fails (non-zero exit, so `afterok` dependents never start) unless the export has every key of
-# BASE except MTP, tensors under FROZEN_PREFIX equal BASE's bit for bit (in bf16), the ViT patch
-# embed differs from BASE's, and the merger is present, finite and differs from BASE's.
+# BASE except MTP, is finite, tensors under FROZEN_PREFIX equal BASE's bit for bit (in bf16), and
+# every tensor whose name contains a TRAINED pattern differs from BASE's. Both are space-separated
+# lists; defaults fit Qwen-layout runs. ElliotVL layout, e.g. stage 1 (adapter only):
+#   FROZEN_PREFIX="language_model. vision_model." TRAINED="patch_merger."
 #SBATCH -D .
 #SBATCH --job-name=dcp_to_hf
 #SBATCH --account=EUHPC_E07_125
@@ -35,11 +37,12 @@ python utils/dcp_to_hf.py "$CKPT" "$BASE" "$OUT"
 chmod 644 "$OUT/model.safetensors"
 echo "$CKPT" > "$OUT/SOURCE_CHECKPOINT"
 
-python - "$BASE" "$OUT" "${FROZEN_PREFIX:-model.language_model.}" <<'PY'
+python - "$BASE" "$OUT" "${FROZEN_PREFIX:-model.language_model.}" "${TRAINED:-model.visual.patch_embed.proj.weight .merger.}" <<'PY'
 import json, sys, torch
 from pathlib import Path
 from safetensors import safe_open
-base, out, frozen = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+base, out = Path(sys.argv[1]), Path(sys.argv[2])
+frozen, trained = tuple(sys.argv[3].split()), sys.argv[4].split()
 
 def load(d):
     files = set(json.loads((d / "model.safetensors.index.json").read_text())["weight_map"].values())
@@ -57,11 +60,10 @@ fz = [k for k in o if k.startswith(frozen)]
 assert fz, f"no keys under {frozen}"
 bad = [k for k in fz if not torch.equal(o[k], b[k].to(o[k].dtype))]
 assert not bad, f"frozen tensors changed: {bad[:5]}"
-pe = "model.visual.patch_embed.proj.weight"
-assert not torch.equal(o[pe], b[pe].to(o[pe].dtype)), "ViT patch embed equals BASE's (SigLIP not loaded?)"
-mg = [k for k in o if ".merger." in k]
-assert len(mg) == 6, f"expected 6 merger tensors, got {mg}"
-same = [k for k in mg if torch.equal(o[k], b[k].to(o[k].dtype))]
-assert not same, f"merger tensors equal BASE's: {same}"
-print(f"OK: {len(o)} tensors, {len(fz)} frozen identical, ViT differs from base, merger trained")
+for pat in trained:
+    tr = [k for k in o if pat in k]
+    assert tr, f"no tensors match trained pattern {pat!r}"
+    same = [k for k in tr if torch.equal(o[k], b[k].to(o[k].dtype))]
+    assert not same, f"trained tensors equal BASE's: {same[:5]}"
+print(f"OK: {len(o)} tensors, {len(fz)} frozen identical, trained {trained} differ from base")
 PY
