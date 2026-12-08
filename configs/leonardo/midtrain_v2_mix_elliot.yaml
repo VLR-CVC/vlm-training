@@ -1,0 +1,29 @@
+# ElliotVL v1.2 stage-2 midtrain mix with their answer format, for the v1.2 reproduction
+# (configs/leonardo/elliot/repro_s2_*.toml). Same paths and weights as midtrain_v2_mix.yaml;
+# assistant_think_mode as their manifests: none for idl / vora (no think block in the answer),
+# empty_if_missing for the pool_qa caption sources (wordnet, evalcap, wikicap).
+__module__: megatron.energon
+__class__: MetadatasetV2
+splits:
+  train:
+    blend:
+      - path: /leonardo_scratch/large/userexternal/hwang004/data/processed/mt_idl_wds
+        weight: 19130656
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref}
+      - path: /leonardo_work/EUHPC_E07_125/ElliotVL/data/processed/elliot_manifest_vora_full
+        weight: 29000000
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref}
+      - path: /leonardo_scratch/large/userexternal/hwang004/data/processed/mt_wordnetcap_wds
+        weight: 5347073
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref, assistant_think_mode: empty_if_missing}
+      - path: /leonardo_scratch/large/userexternal/hwang004/data/processed/mt_evalcap_wds
+        weight: 1729382
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref, assistant_think_mode: empty_if_missing}
+      - path: /leonardo_scratch/large/userexternal/hwang004/data/processed/mt_wikicap_wds
+        weight: 964001
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref, assistant_think_mode: empty_if_missing}

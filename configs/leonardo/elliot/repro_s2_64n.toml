@@ -1,0 +1,71 @@
+# ElliotVL v1.2 reproduction, stage 2 (mid-train): adapter + ViT, LLM frozen, from repro_s1_16n.
+# Their run midtrain_v2_cap (elliot_stage2_args_iter15000.txt, jobs 54256024/54328709/54879140): Muon as S1,
+# Adam (0.9, 0.95) eps 1e-5, wd 0.01, clip 1.0, cosine 1e-4 -> 1e-6 over 15000 steps, 1% warmup,
+# GBS 512 x 8192 packed (buffer 512), 4 MP, per-row mean CE, fp32 masters. Data midtrain_v2_mix (5 sources,
+# 56.2M, their paths and weights) with their answer format; packed rows WITHOUT cross-document attention.
+# Their final loss 0.5128 (step 15000); step 5 2.927.
+#   PYTHONPATH=<energon8>:<pylibs/site> CONFIG_FILE=configs/leonardo/elliot/repro_s2_64n.toml \
+#     sbatch --nodes=64 --qos=qos_llm_prod --time=24:00:00 scripts/multinode_leo.sh
+[model]
+model_name = "elliot-mllm/elliot-vl-2b-v1.2-repro-s1"
+use_model_dir_config = true
+image_positions = "1d"  # theirs: one arange per row (ours resets per document)
+train_vit = true
+train_llm = false
+train_mlp = true
+
+[wandb]
+run_name = "elliot_v12_repro_s2_64n"
+project_name = "elliot_v12_repro"
+entity_name = "ELLIOT-CVC"
+log_topk = false
+
+[training]
+model_dir = "/leonardo_scratch/large/userexternal/tockierp/checkpoints/elliot_v12_repro_s1_16n/models/final"
+processor_dir = "/leonardo_scratch/fast/EUHPC_E07_125/ockier1/models/qwen35_2b_so400m_base"  # same tokenizer, Qwen processor
+chat_template = "assets/chat_template_elliot_nothink.jinja"  # ElliotVL qwen3-vl-nothink
+output_dir = "/leonardo_scratch/large/userexternal/tockierp/checkpoints/elliot_v12_repro_s2_64n"
+total_steps = 15000
+warmup_steps = 150  # 1%
+save_steps = 1000
+scheduler_type = "cosine"
+lr_mlp = 1e-4
+lr_vit = 1e-4
+lr_llm = 1e-4  # frozen
+min_lr_ratio = 0.01  # 1e-4 -> 1e-6
+adam_betas = [0.9, 0.95]
+eps = 1e-5
+optimizer = "muon_fused"
+muon_adjust_lr = "match_rms_adamw"  # theirs: lr * 0.2 * sqrt(max(A, B))
+weight_decay = 0.01
+max_grad_norm = 1.0
+loss_chunks = 16
+selective_ac_freq = 1
+selective_ac_op = true  # theirs: full block recompute, 16 layers
+selective_ac_vision = true
+tpi_multiplier = 1  # 64 nodes x 4 GPUs x MBS 2 x GA 1 = 512 rows x 8192
+tp_size = 1
+data_parallel = "fsdp"
+reshard_after_forward = "never"
+compile = true
+precompile = true
+dynamo_recompile_limit = 64
+grad_reduce_dtype = "float32"
+deterministic = false
+clear_cache_vram = 0
+
+[data]
+data_path = "configs/leonardo/midtrain_v2_mix_elliot.yaml"
+seq_len = 8192
+max_pixels = 4194304  # 4 MP
+max_image_size = 8192
+loss_unit = "row"  # Megatron per-micro-batch mean, calculate_per_token_loss False
+assistant_prefix = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+label_turn_newline = false  # ElliotVL: "\n" after <|im_end|> opens the next turn
+microbatch_size = 2
+tokens_per_microbatch = 0
+shuffle_buffer_size = 1000
+packing_buffer_size = 512
+max_samples_per_sequence = 100
+repeat = true
+save_dataloader_state = true

@@ -1,0 +1,12 @@
+# ElliotVL v1.2 stage-1 data: mvp-lab/LLaVA-558K-Webdataset (their data_path, read from
+# /leonardo_work/.../hf_datasets), split from their offline-packed groups (~23 pairs per sample)
+# into one sample per image-caption pair by split_llava558k_wds.py, so our packer builds the 8K
+# rows with isolated documents. Prompt / caption as one user / assistant turn (their BMR path).
+__module__: megatron.energon
+__class__: MetadatasetV2
+splits:
+  train:
+    blend:
+      - path: /leonardo_scratch/large/userexternal/tockierp/data/llava558k_split
+        weight: 1
+        subflavors: {type_dataset: onevision_instruct}

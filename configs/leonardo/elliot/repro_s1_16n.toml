@@ -1,0 +1,75 @@
+# ElliotVL v1.2 reproduction, stage 1 (connector): adapter only, from their stage-0 VeOmni output
+# (PT_..._adapter_full1epoch_gbs256_4n_44948273/global_step_2444/hf_ckpt, copied to
+# $B/models/elliot_v12_s0_step2444: ElliotSiglip2Navit so400m-512 + Qwen3.5-2B public weights, S0 adapter).
+# Their run: OV2_MCore_..._KimiPatch4M_Muon_dbg_gbs256_lr2e3_nothink_rope_resume (elliot_stage1_args_iter2445.txt):
+# Muon (momentum 0.95, nesterov, 5 NS, matched-AdamW RMS 0.2), Adam (0.9, 0.95) eps 1e-5, wd 0.01, clip 1.0,
+# cosine 2e-3 -> 1e-7 over 2445 steps, 3% warmup, GBS 256 x 8192 packed (buffer 512), 4 MP, per-row mean CE,
+# fp32 masters, qwen3-vl-nothink template. Data mvp-lab/LLaVA-558K-Webdataset split into single pairs
+# (llava558k_split.yaml) and re-packed by us WITHOUT cross-document attention (their rows attended across
+# the ~23 captions of a group). 2445 x 256 rows ~ 26 passes over the 558K pairs, as theirs.
+# Their final loss 1.3742 (step 2445); step 1 2.89.
+#   PYTHONPATH=<energon8>:<pylibs/site> CONFIG_FILE=configs/leonardo/elliot/repro_s1_16n.toml \
+#     sbatch --nodes=16 --qos=qos_llm_prod --time=08:00:00 scripts/multinode_leo.sh
+[model]
+model_name = "elliot-mllm/elliot-vl-2b-v1.2-s0"
+use_model_dir_config = true
+image_positions = "1d"  # theirs: one arange per row (ours resets per document)
+train_vit = false
+train_llm = false
+train_mlp = true
+
+[wandb]
+run_name = "elliot_v12_repro_s1_16n"
+project_name = "elliot_v12_repro"
+entity_name = "ELLIOT-CVC"
+log_topk = false
+
+[training]
+model_dir = "/leonardo_scratch/large/userexternal/tockierp/models/elliot_v12_s0_step2444"
+processor_dir = "/leonardo_scratch/fast/EUHPC_E07_125/ockier1/models/qwen35_2b_so400m_base"  # same tokenizer, Qwen processor
+chat_template = "assets/chat_template_elliot_nothink.jinja"  # ElliotVL qwen3-vl-nothink
+output_dir = "/leonardo_scratch/large/userexternal/tockierp/checkpoints/elliot_v12_repro_s1_16n"
+total_steps = 2445
+warmup_steps = 73  # 3%
+save_steps = 500
+scheduler_type = "cosine"
+lr_mlp = 2e-3
+lr_vit = 2e-3  # frozen
+lr_llm = 2e-3  # frozen
+min_lr_ratio = 5e-5  # 2e-3 -> 1e-7
+adam_betas = [0.9, 0.95]
+eps = 1e-5
+optimizer = "muon_fused"
+muon_adjust_lr = "match_rms_adamw"  # theirs: lr * 0.2 * sqrt(max(A, B))
+weight_decay = 0.01
+max_grad_norm = 1.0
+loss_chunks = 16
+selective_ac_freq = 1
+selective_ac_op = true  # memory only; theirs had no recompute
+selective_ac_vision = true
+tpi_multiplier = 1  # 16 nodes x 4 GPUs x MBS 4 x GA 1 = 256 rows x 8192
+tp_size = 1
+data_parallel = "fsdp"
+reshard_after_forward = "never"
+compile = true
+precompile = true
+dynamo_recompile_limit = 64
+grad_reduce_dtype = "float32"
+deterministic = false
+clear_cache_vram = 0
+
+[data]
+data_path = "configs/leonardo/llava558k_split.yaml"
+seq_len = 8192
+max_pixels = 4194304  # 4 MP
+max_image_size = 8192
+loss_unit = "row"  # Megatron per-micro-batch mean, calculate_per_token_loss False
+assistant_prefix = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+label_turn_newline = false  # ElliotVL: "\n" after <|im_end|> opens the next turn
+microbatch_size = 4
+tokens_per_microbatch = 0
+shuffle_buffer_size = 1000
+packing_buffer_size = 512
+max_samples_per_sequence = 100
+repeat = true
+save_dataloader_state = true
