@@ -90,7 +90,7 @@ class Measurer:
             video_token_id=-1, spatial_merge_size=merge, max_image_size=a.max_image_size)
         want = {"type_dataset": a.cooker}
         self.cooker = next(c.cook for c in COOKERS
-                           if (c.has_subflavors or {}).items() >= want.items())
+                           if (c.has_tags or {}).items() >= want.items())
         self.ip = self.processor.image_processor
 
     # -- sample -> EnergonSample through the real cooker

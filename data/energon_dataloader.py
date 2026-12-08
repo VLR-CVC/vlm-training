@@ -1,5 +1,4 @@
-from megatron.energon import TaskEncoder, stateless, SkipSample
-from megatron.energon.flavors.webdataset.sample_decoder import SampleDecoder
+from megatron.energon import SampleDecoder, TaskEncoder, stateless, SkipSample
 from megatron.energon.task_encoder.base import get_stateless
 from megatron.energon.wrappers.packing_dataset import PackingDataset
 
