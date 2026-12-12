@@ -339,6 +339,10 @@ class PackedBatchEncoder(TaskEncoder):
             "num_valid_tokens": int((labels != -100).sum()),
             "num_tokens": sum(s.length for s in samples),
             "num_samples": len(samples),
+            # energon only attaches a restore key to a dict that already has this slot; without it
+            # every prefetched batch has key None and save_state_rank() raises, so resumes restart
+            # the data stream from scratch
+            "__restore_key__": None,
         }
         if self.loss_unit != "token" or self.loss_sqrt:
             batch.update(self._loss_weights(rows))

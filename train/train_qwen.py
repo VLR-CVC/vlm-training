@@ -499,6 +499,7 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             except StopIteration:
                 return
 
+            batch.pop("__restore_key__", None)
             ntokens = batch.pop("num_tokens")
             self.samples_since_last_log += batch.pop("num_samples")
             if self._batch_log is not None:
