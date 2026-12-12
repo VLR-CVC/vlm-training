@@ -12,6 +12,7 @@ Single process, CPU.
 import json
 import shutil
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
@@ -45,12 +46,28 @@ def convert(ckpt_dir: Path, base: Path, out: Path, dtype: torch.dtype = torch.bf
         # weights come from the checkpoint: skip the base's shards and their index
         if f.is_file() and f.suffix != ".safetensors" and f.name != "model.safetensors.index.json":
             shutil.copy2(f, out / f.name)
-    name = "model.safetensors"
-    save_file(hf_sd, str(out / name), metadata={"format": "pt"})
-    total = sum(v.numel() * v.element_size() for v in hf_sd.values())
-    (out / "model.safetensors.index.json").write_text(json.dumps(
-        {"metadata": {"total_size": total}, "weight_map": {k: name for k in hf_sd}}, indent=2))
+    total = save_sharded(hf_sd, out)
     print(f"wrote {len(hf_sd)} tensors, {total / 2**30:.2f} GiB -> {out}")
+
+
+def save_sharded(sd: dict, out: Path, shard_bytes: int = 5 * 2**30) -> int:
+    """HF-style model-0000i-of-0000N.safetensors shards (<= shard_bytes each), written in parallel:
+    one 19 GB file is a single write stream to one Lustre OST; shards also upload in parallel."""
+    shards, cur, size = [], {}, 0
+    for k, v in sd.items():
+        n = v.numel() * v.element_size()
+        if cur and size + n > shard_bytes:
+            shards.append(cur); cur, size = {}, 0
+        cur[k] = v; size += n
+    shards.append(cur)
+    names = [f"model-{i + 1:05d}-of-{len(shards):05d}.safetensors" for i in range(len(shards))]
+    with ThreadPoolExecutor(len(shards)) as ex:  # safetensors writes outside the GIL
+        list(ex.map(lambda a: save_file(a[0], str(out / a[1]), metadata={"format": "pt"}), zip(shards, names)))
+    total = sum(v.numel() * v.element_size() for v in sd.values())
+    (out / "model.safetensors.index.json").write_text(json.dumps(
+        {"metadata": {"total_size": total},
+         "weight_map": {k: n for sh, n in zip(shards, names) for k in sh}}, indent=2))
+    return total
 
 if __name__ == "__main__":
     convert(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))

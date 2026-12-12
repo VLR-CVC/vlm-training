@@ -34,7 +34,7 @@ done
 
 echo "converting $CKPT -> $OUT (base $BASE)"
 python utils/dcp_to_hf.py "$CKPT" "$BASE" "$OUT"
-chmod 644 "$OUT/model.safetensors"
+chmod 644 "$OUT"/model*.safetensors
 echo "$CKPT" > "$OUT/SOURCE_CHECKPOINT"
 
 python - "$BASE" "$OUT" "${FROZEN_PREFIX:-model.language_model.}" "${TRAINED:-model.visual.patch_embed.proj.weight .merger.}" <<'PY'
