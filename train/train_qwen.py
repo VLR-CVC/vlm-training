@@ -174,6 +174,7 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             world_size=self.dp_size,
             data_parallel_group=self.dp_mesh.get_group() if self.dp_mesh is not None else None,
             num_workers=self.data_args.num_workers,
+            seed_offset=self.data_args.seed_offset,
         )
 
         task_encoder, extra_ds_kwargs = build_task_encoder(

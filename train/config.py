@@ -495,6 +495,12 @@ class Data:
     when true `energon` saves and loads the dataloader state like with the train state
     """
 
+    seed_offset: int = 0
+    """
+    energon's `WorkerConfig.seed_offset`: a different shuffle of the same data, e.g. for a resume
+    without dataloader state that should not replay the batches of steps 1..N
+    """
+
     restore_dataloader_state: bool = True
     """
     one-shot escape hatch for resume. when false, a resumed run skips restoring the
