@@ -15,6 +15,9 @@
 # without it, data.seed-offset = step reshuffles instead of replaying steps 1..step).
 # CHAIN=N queues a successor (afterany, same nodes/qos/time/partition/exclude) that continues after a walltime kill, up to N more jobs; the successor is cancelled
 # once every stage is done.
+# Smoke test (scripts/submit_pipeline_leo.sh sets these): SMOKE_STEPS=N runs every stage for N steps into
+# SMOKE_DIR on the job's nodes, one stage per job, no HF export, and touches SMOKE_DIR/PASSED at the end.
+# A full run started with SMOKE_DIR (and SMOKE_JOBS) set waits for PASSED and exits if a smoke job failed.
 # A stage is `config.toml` or `config.toml:NODES` (trains on NODES of the allocation, default
 # TRAIN_NODES or all). TRAIN_ARGS apply to every stage. output_dir / total_steps / model_dir /
 # train_* are read from the toml, so set them there, not in TRAIN_ARGS.
@@ -84,13 +87,29 @@ for i in "${!STAGE_LIST[@]}"; do
     [ -n "${OUT[$i]}" ] || { echo "could not read ${CFG[$i]}" >&2; exit 1; }
     trained=${tr//,/ }; CHECK[$i]=$CHECK_RAW
     [ -n "$FIRST_MODEL_DIR" ] || FIRST_MODEL_DIR=${MDIR[$i]}
+    if [ -n "${SMOKE_STEPS:-}" ]; then
+        OUT[$i]=$SMOKE_DIR/stage${i}_$(basename "${CFG[$i]}" .toml); TOTAL[$i]=$SMOKE_STEPS; NODES[$i]=$SLURM_JOB_NUM_NODES
+    fi
     [ "$(complete_step "${OUT[$i]}")" = "${TOTAL[$i]}" ] || todo=$((todo + 1))
 done
 echo "job $SLURM_JOB_ID: ${#STAGE_LIST[@]} stages, $todo not finished; arch config from $FIRST_MODEL_DIR"
 
+# ---- smoke gate: a full run starts only after its smoke test passed
+if [ -n "${SMOKE_DIR:-}" ] && [ -z "${SMOKE_STEPS:-}" ]; then
+    waited=0
+    until [ -e "$SMOKE_DIR/PASSED" ]; do
+        bad=$(sacct -X -n -P -o JobID,State -j "${SMOKE_JOBS:?}" | grep -vE '\|(COMPLETED|PENDING|RUNNING|REQUEUED|CONFIGURING)$' || true)
+        [ -z "$bad" ] || { echo "smoke test failed, not training: ${bad//$'\n'/ }; logs in $LEO_BASE/logs/smoke_pipeline_*" >&2; exit 1; }
+        [ "$waited" -lt "${SMOKE_WAIT_MIN:-20}" ] || { echo "smoke test not done after $waited min, not training" >&2; exit 1; }
+        echo "waiting for smoke test $SMOKE_JOBS ($SMOKE_DIR)"
+        sleep 60; waited=$((waited + 1))
+    done
+    echo "smoke test passed: $SMOKE_DIR"
+fi
+
 # ---- successor for the walltime case
 NEXT=""
-if [ "$todo" -gt 0 ] && [ "${CHAIN:-0}" -gt 0 ]; then
+if [ "$todo" -gt 0 ] && [ "${CHAIN:-0}" -gt 0 ] && [ -z "${SMOKE_STEPS:-}" ]; then
     info=$(scontrol show job -o "$SLURM_JOB_ID")
     get() { grep -oP "(?<=\b$1=)\S+" <<<"$info" | head -1 || true; }
     exc=$(get ExcNodeList); [ "$exc" = "(null)" ] && exc=""
@@ -101,6 +120,7 @@ if [ "$todo" -gt 0 ] && [ "${CHAIN:-0}" -gt 0 ]; then
 fi
 
 export_hf() {  # $1 stage index; skipped when an export exists or was already submitted
+    [ -z "${SMOKE_STEPS:-}" ] || return 0
     local out=${OUT[$1]} flag="${OUT[$1]}/models/.export_job"
     [ -e "$out/models/final" ] || [ -e "$flag" ] && return 0
     mkdir -p "$out/models"
@@ -111,6 +131,7 @@ export_hf() {  # $1 stage index; skipped when an export exists or was already su
 }
 
 # ---- pass 2: train
+trained_here=0
 for i in "${!STAGE_LIST[@]}"; do
     out=${OUT[$i]} total=${TOTAL[$i]}
     step=$(complete_step "$out")
@@ -120,7 +141,15 @@ for i in "${!STAGE_LIST[@]}"; do
         continue
     fi
     [ ! -e "$QWEN_STOP_FILE" ] || { echo "walltime close: not starting stage $i" >&2; exit 1; }
+    if [ -n "${SMOKE_STEPS:-}" ] && [ "$trained_here" -gt 0 ]; then
+        echo "smoke: one stage per job, stage $i is for the next one"; exit 0
+    fi
+    trained_here=$((trained_here + 1))
     args="$BASE_ARGS"
+    if [ -n "${SMOKE_STEPS:-}" ]; then
+        args+=" --training.output-dir $out --training.total-steps $total --training.save-steps $total"
+        args+=" --training.warmup-steps 1 --wandb.run-name smoke_$(basename "$out")"
+    fi
     if [ "$i" -gt 0 ]; then
         prev=${OUT[$((i - 1))]}/checkpoint-step-${TOTAL[$((i - 1))]}
         args+=" --training.model-dir $FIRST_MODEL_DIR --training.init-dcp $prev"
@@ -151,6 +180,7 @@ for i in "${!STAGE_LIST[@]}"; do
 done
 
 echo "all stages done"
+[ -z "${SMOKE_STEPS:-}" ] || { touch "$SMOKE_DIR/PASSED"; echo "smoke test PASSED: $SMOKE_DIR"; }
 if [ -n "$NEXT" ]; then
     scancel "$NEXT" && echo "cancelled successor $NEXT (nothing left to run)"
 fi
