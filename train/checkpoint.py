@@ -35,17 +35,21 @@ def save_dataloader_state(
         logger.info(f"dataloader state at step {step} saved.")
 
 def load_dataloader_state(output_dir: str, step, loader, data_rank: int) -> None:
-    """Restore the energon dataloader state for ``data_rank``"""
+    """Restore the energon dataloader state for ``data_rank``. A checkpoint with no loader state at
+    all (saved before c0ab752) starts the data stream from scratch; anything else that fails raises
+    (data.restore_dataloader_state=false skips the restore on purpose)."""
     path = _dataloader_state_path(output_dir, step, data_rank)
     if not os.path.exists(path):
+        if os.path.exists(_dataloader_state_path(output_dir, step, 0)):
+            raise FileNotFoundError(f"{path} missing while data_rank 0 has one: incomplete save, "
+                                    f"or a different number of data ranks than the saving run")
         logger.info(f"no dataloader state at {path}; starting data stream from scratch")
         return
     try:
-        state = torch.load(path, weights_only=False)
-        loader.restore_state_rank(state)
+        loader.restore_state_rank(torch.load(path, weights_only=False))
     except Exception as e:
-        logger.info(f"data_rank: {data_rank}")
-        logger.info(f"exception restoring dataloader state: {e}")
+        raise RuntimeError(f"restoring dataloader state {path} failed (same node count as the saving run?); "
+                           f"data.restore_dataloader_state=false resumes without it") from e
 
 def save_distributed_checkpoint(output_dir: str, step, state_dict: dict, rank: int, is_log_rank: bool) -> None:
     """Save ``state_dict`` for ``step``. Failures are logged, not raised, so a
