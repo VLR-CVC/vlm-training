@@ -30,6 +30,7 @@
 #SBATCH --mem=480G
 #SBATCH --exclusive
 #SBATCH --time=00:30:00
+#SBATCH --signal=B:USR1@600
 #SBATCH --output=/leonardo_scratch/fast/EUHPC_E07_125/ockier1/logs/%x_%j.out
 
 set -eo pipefail
@@ -38,6 +39,9 @@ source scripts/leo_env.sh  # python >= 3.11 (tomllib)
 read -ra STAGE_LIST <<<"$STAGES"
 ALL_NODES="${TRAIN_NODES:-$SLURM_JOB_NUM_NODES}"
 BASE_ARGS="${TRAIN_ARGS:-}"
+# SIGUSR1 (10 min before the walltime) only reaches this shell: touch the file the trainer polls
+export QWEN_STOP_FILE="${QWEN_STOP_FILE:-$LEO_BASE/logs/stop_$SLURM_JOB_ID}"
+trap 'echo "SIGUSR1: walltime close, asking training to save and stop"; touch "$QWEN_STOP_FILE"' USR1
 
 # toml -> "output_dir total_steps model_dir FROZEN_PREFIX|TRAINED" for the export check. FROZEN =
 # parts not trained in this or any earlier stage (they still equal the first model_dir).
@@ -115,6 +119,7 @@ for i in "${!STAGE_LIST[@]}"; do
         export_hf "$i"
         continue
     fi
+    [ ! -e "$QWEN_STOP_FILE" ] || { echo "walltime close: not starting stage $i" >&2; exit 1; }
     args="$BASE_ARGS"
     if [ "$i" -gt 0 ]; then
         prev=${OUT[$((i - 1))]}/checkpoint-step-${TOTAL[$((i - 1))]}
@@ -128,9 +133,19 @@ for i in "${!STAGE_LIST[@]}"; do
     fi
     echo "stage $i ${CFG[$i]} on ${NODES[$i]} nodes from step ${step:-0}: $args"
     t0=$(date +%s)
-    CONFIG_FILE="${CFG[$i]}" TRAIN_NODES="${NODES[$i]}" TRAIN_ARGS="$args" bash scripts/multinode_leo.sh
+    CONFIG_FILE="${CFG[$i]}" TRAIN_NODES="${NODES[$i]}" TRAIN_ARGS="$args" bash scripts/multinode_leo.sh &
+    pid=$!
+    while true; do
+        wait "$pid" && rc=0 || rc=$?
+        kill -0 "$pid" 2>/dev/null || break  # still running: wait was interrupted by the trap
+    done
+    [ "$rc" = 0 ] || { echo "stage $i: training exited with $rc" >&2; exit "$rc"; }
     step=$(complete_step "$out")
-    [ "$step" = "$total" ] || { echo "stage $i ended at checkpoint ${step:-none}, expected $total" >&2; exit 1; }
+    if [ "$step" != "$total" ]; then
+        [ -e "$QWEN_STOP_FILE" ] && echo "stage $i: saved step $step before the walltime; the successor resumes" >&2 \
+            || echo "stage $i ended at checkpoint ${step:-none}, expected $total" >&2
+        exit 1
+    fi
     echo "stage $i done in $(( ($(date +%s) - t0) / 60 )) min"
     export_hf "$i"
 done

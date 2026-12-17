@@ -4,6 +4,8 @@
 #   CONFIG_FILE=configs/leonardo/<x>.toml sbatch ... to pick another config.
 #   TRAIN_ARGS="--data.seq-len 8192 ..." sbatch ... to override config fields.
 #   TRAIN_NODES=64 sbatch --nodes=65 ... trains on the first 64 nodes only (boost_qos_bprod needs >= 65).
+# 10 min before the walltime Slurm sends SIGUSR1 to this shell, which touches $QWEN_STOP_FILE; training
+# then saves a checkpoint and exits. `touch <logs>/stop_<jobid>` does the same by hand.
 # No numa_wrapper.sh: it binds rank N to NUMA node N, written for JUPITER's 4-NUMA GH200 nodes.
 #SBATCH -D .
 #SBATCH --job-name=qwen4_leo
@@ -17,6 +19,7 @@
 #SBATCH --mem=480G
 #SBATCH --exclusive
 #SBATCH --time=00:30:00
+#SBATCH --signal=B:USR1@600
 #SBATCH --output=/leonardo_scratch/fast/EUHPC_E07_125/ockier1/logs/%x_%j.out
 
 set -eo pipefail
@@ -53,10 +56,21 @@ echo "config $CONFIG_FILE ${TRAIN_ARGS:-}"
 nvidia-smi -i 0 --query-gpu=name,driver_version --format=csv,noheader
 python -c "import torch; print('torch', torch.__version__, torch.version.cuda, 'nccl', torch.cuda.nccl.version())"
 
+# B:USR1 reaches only this shell: torchrun's agent does not handle SIGUSR1 (default action: die) and the
+# workers use it for faulthandler stack dumps. A trap runs only while `wait` waits, hence srun in background.
+export QWEN_STOP_FILE="${QWEN_STOP_FILE:-$LEO_BASE/logs/stop_$SLURM_JOB_ID}"
+trap 'echo "SIGUSR1: walltime close, asking training to save and stop ($QWEN_STOP_FILE)"; touch "$QWEN_STOP_FILE"' USR1
+
 srun --cpu-bind=none -N "$TRAIN_NODES" -n "$TRAIN_NODES" --nodelist="$(IFS=,; echo "${nodes[*]}")" torchrun \
     --nnodes="$TRAIN_NODES" \
     --nproc_per_node=4 \
     --rdzv_id "$SLURM_JOB_ID" \
     --rdzv_backend c10d \
     --rdzv_endpoint "$head_node:29500" \
-    -m train.train_qwen --config "$CONFIG_FILE" $TRAIN_ARGS
+    -m train.train_qwen --config "$CONFIG_FILE" $TRAIN_ARGS &
+pid=$!
+while true; do
+    wait "$pid" && rc=0 || rc=$?
+    kill -0 "$pid" 2>/dev/null || break  # still running: wait was interrupted by the trap
+done
+exit "$rc"

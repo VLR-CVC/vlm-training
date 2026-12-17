@@ -237,6 +237,8 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
         self._start_step = 0
         self.data_time_delta = 0.0   # data loading summed over the step's micro-batches
         self._flag_stream = None
+        # touched by the job script on SIGUSR1 before the walltime (or by hand): save and exit
+        self._stop_file = os.environ.get("QWEN_STOP_FILE")
 
         self.time_last_log = time.perf_counter()
         self.color = Color()
@@ -400,6 +402,13 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             )
             torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MIN)
             return bool(flag.item())
+
+    def _stop_requested(self) -> bool:
+        """Rank 0 looks for the stop file; one tiny all-reduce so every rank stops at the same step."""
+        if not self._stop_file:
+            return False
+        found = self.if_log_rank() and os.path.exists(self._stop_file)
+        return not self._all_ranks_have_batch(not found)  # MIN over ranks: any rank False -> stop
 
     def create_optimizer(self):
         self.optimizer, self.scheduler = create_optimizer(
@@ -724,6 +733,11 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
                         _cprof.disable()
                         _cprof_active = False
                         dump_cprofile(_cprof, self.training_args.output_dir, self.rank())
+
+                    if self._stop_requested():
+                        if self.if_log_rank():
+                            logger.info(f"{self._stop_file} exists: stopping at step {self.global_step}, saving")
+                        break  # end_run saves the checkpoint
 
                     if self.may_save() and self.global_step < self.training_args.total_steps:
                         self.save_checkpoint()
