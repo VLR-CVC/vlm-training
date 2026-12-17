@@ -11,9 +11,9 @@
 # The architecture config of every stage after the first comes from the first stage's model_dir.
 #
 # Restartable: a stage whose `checkpoint-step-<total_steps>` is complete is skipped, a stage with
-# a complete intermediate checkpoint resumes from it (new data shuffle: data.seed-offset = step,
-# energon state is not saved). CHAIN=N queues a successor (afterany, same nodes/qos/time/partition/
-# exclude) that continues after a walltime kill, up to N more jobs; the successor is cancelled
+# a complete intermediate checkpoint resumes from it, data position included (dataloader_state_rank*.pth;
+# without it, data.seed-offset = step reshuffles instead of replaying steps 1..step).
+# CHAIN=N queues a successor (afterany, same nodes/qos/time/partition/exclude) that continues after a walltime kill, up to N more jobs; the successor is cancelled
 # once every stage is done.
 # A stage is `config.toml` or `config.toml:NODES` (trains on NODES of the allocation, default
 # TRAIN_NODES or all). TRAIN_ARGS apply to every stage. output_dir / total_steps / model_dir /
@@ -121,7 +121,10 @@ for i in "${!STAGE_LIST[@]}"; do
         args+=" --training.model-dir $FIRST_MODEL_DIR --training.init-dcp $prev"
     fi
     if [ -n "$step" ]; then
-        args+=" --training.resume-checkpoint --training.start-step $step --data.seed-offset $step"
+        args+=" --training.resume-checkpoint --training.start-step $step"
+        # saved loader state restores the exact data position (same node count); without it,
+        # reshuffle so the resume does not replay the batches of steps 1..step
+        [ -f "$out/checkpoint-step-$step/dataloader_state_rank0.pth" ] || args+=" --data.seed-offset $step"
     fi
     echo "stage $i ${CFG[$i]} on ${NODES[$i]} nodes from step ${step:-0}: $args"
     t0=$(date +%s)
