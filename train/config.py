@@ -140,6 +140,14 @@ class Training:
     Ours supports dual model thinking mode fusion during the SFT stage.
     """
 
+    init_dcp: str = "NULL"
+    """
+    Take the weights from this `checkpoint-step-N` DCP dir (an earlier stage's run) instead of
+    `model_dir`, which then only gives the architecture config. Model only: optimizer, step and
+    scheduler start fresh. The weights are rounded to bf16, so the run starts from exactly what
+    the stage's HF export (`utils/dcp_to_hf.py`) would hold, without waiting for that export.
+    """
+
     # where to checkpoint
     output_dir: str = "checkpoints"
 

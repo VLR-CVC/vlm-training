@@ -365,6 +365,16 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
                 load_text_weights(self.model, self.training_args.text_model_dir)
             if self.training_args.load_vision_model:
                 load_vision_weights(self.model, self.training_args.vision_model_dir)
+        elif self.training_args.init_dcp not in ("NULL", ""):
+            import torch.distributed.checkpoint as dcp
+
+            # same {"model": ...} key as save_checkpoint; DCP reshards to this run's mesh
+            dcp.load({"model": self.model}, checkpoint_id=self.training_args.init_dcp)
+            with torch.no_grad():
+                for p in self.model.parameters():
+                    p.copy_(p.to(torch.bfloat16))  # == the bf16 HF export of that checkpoint
+            self.model.retie_weights()
+            logger.info(f"loaded weights from DCP {self.training_args.init_dcp} (rounded to bf16)")
         # or we load the weights of the saved/original model
         elif not self.training_args.random_init:
             load_hf(self.model, model_dir)

@@ -6,7 +6,7 @@
 # Fails (non-zero exit, so `afterok` dependents never start) unless the export has every key of
 # BASE except MTP, is finite, tensors under FROZEN_PREFIX equal BASE's bit for bit (in bf16), and
 # every tensor whose name contains a TRAINED pattern differs from BASE's. Both are space-separated
-# lists; defaults fit Qwen-layout runs. ElliotVL layout, e.g. stage 1 (adapter only):
+# lists (FROZEN_PREFIX="" when every part trained); defaults fit Qwen-layout runs. ElliotVL layout, e.g. stage 1 (adapter only):
 #   FROZEN_PREFIX="language_model. vision_model." TRAINED="patch_merger."
 #SBATCH -D .
 #SBATCH --job-name=dcp_to_hf
@@ -37,7 +37,7 @@ python utils/dcp_to_hf.py "$CKPT" "$BASE" "$OUT"
 chmod 644 "$OUT"/model*.safetensors
 echo "$CKPT" > "$OUT/SOURCE_CHECKPOINT"
 
-python - "$BASE" "$OUT" "${FROZEN_PREFIX:-model.language_model.}" "${TRAINED:-model.visual.patch_embed.proj.weight .merger.}" <<'PY'
+python - "$BASE" "$OUT" "${FROZEN_PREFIX-model.language_model.}" "${TRAINED-model.visual.patch_embed.proj.weight .merger.}" <<'PY'
 import json, sys, torch
 from pathlib import Path
 from safetensors import safe_open
@@ -57,7 +57,7 @@ want = {k for k in b if not k.startswith("mtp.")}
 assert set(o) == want, f"key mismatch: missing {sorted(want - set(o))[:5]} extra {sorted(set(o) - want)[:5]}"
 assert all(torch.isfinite(v.float()).all() for v in o.values()), "non-finite tensor in export"
 fz = [k for k in o if k.startswith(frozen)]
-assert fz, f"no keys under {frozen}"
+assert fz or not frozen, f"no keys under {frozen}"
 bad = [k for k in fz if not torch.equal(o[k], b[k].to(o[k].dtype))]
 assert not bad, f"frozen tensors changed: {bad[:5]}"
 for pat in trained:
