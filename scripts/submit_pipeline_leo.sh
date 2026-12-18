@@ -13,7 +13,6 @@
 # On a JUPITER login node (jp*) it submits scripts/pipeline_jup.sh instead, smoke jobs on `booster`:
 #   STAGES="configs/jupiter/elliot/repro_s2_32n.toml configs/jupiter/elliot/repro_s3_32n.toml" CHAIN=3 \
 #     scripts/submit_pipeline_leo.sh --nodes=32 --ntasks=32 --time=24:00:00
-# (JUPITER's submit filter rejects --cpus-per-task without --ntasks: "option --mincpus was used")
 set -eo pipefail
 : "${STAGES:?set STAGES to the stage configs, in order}"
 read -ra STAGE_LIST <<<"$STAGES"

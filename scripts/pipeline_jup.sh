@@ -10,11 +10,12 @@
 #SBATCH --partition=booster
 #SBATCH --nodes=2
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=288
 #SBATCH --gpus-per-node=4
 #SBATCH --exclusive
 #SBATCH --time=00:30:00
 #SBATCH --signal=B:USR1@600
+# No --cpus-per-task here: since 2026-12-18 JUPITER's job_submit_filter rejects any job that sets it
+# ("option --mincpus was used"); --exclusive gets the whole node and the srun step asks for the cores.
 #SBATCH --output=/e/scratch/open-sci-mm/ockier1/logs/%x_%j.out
 
 export ENV_SCRIPT=scripts/jup_env.sh LAUNCHER=scripts/multinode_jup.sh EXPORT_SCRIPT=scripts/dcp_to_hf_jup.sh \

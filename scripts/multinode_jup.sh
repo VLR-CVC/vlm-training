@@ -3,12 +3,13 @@
 #SBATCH --nodes=64
 #SBATCH --ntasks=64
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=288
 #SBATCH --gpus-per-node=4
 #SBATCH --time=4:00:00
 #SBATCH --partition=booster
 #SBATCH --exclusive
 #SBATCH --job-name=qwen_test
+# No --cpus-per-task here: since 2026-12-18 JUPITER's job_submit_filter rejects any job that sets it
+# ("option --mincpus was used"); --exclusive gets the whole node and the srun step asks for the cores.
 #SBATCH --signal=B:USR1@600
 
 #SBATCH --output=logs_jup/%j/log_%x.out
@@ -72,7 +73,7 @@ CONV_HELPER="${SLURM_SUBMIT_DIR:-$(pwd)}/scripts/convert_final_checkpoint.sh"
 export QWEN_STOP_FILE="${QWEN_STOP_FILE:-$JUP_LOGS/stop_$SLURM_JOB_ID}"
 trap 'echo "SIGUSR1: walltime close, asking training to save and stop ($QWEN_STOP_FILE)"; touch "$QWEN_STOP_FILE"' USR1
 
-srun --cpu-bind=none -N "$TRAIN_NODES" -n "$TRAIN_NODES" --nodelist="$(IFS=,; echo "${nodes[*]}")" \
+srun --cpu-bind=none --cpus-per-task="${SLURM_CPUS_ON_NODE:-288}" -N "$TRAIN_NODES" -n "$TRAIN_NODES" --nodelist="$(IFS=,; echo "${nodes[*]}")" \
         torchrun \
         --nnodes=$TRAIN_NODES \
         --nproc_per_node=$NGPUS \
