@@ -15,6 +15,7 @@ image_positions = "1d"  # theirs: one arange per row (ours resets per document)
 train_vit = true
 train_llm = true
 train_mlp = true
+vision_balance = "node"  # mandatory: spread ViT work over the node's 4 DP ranks (NVLink)
 
 [wandb]
 run_name = "elliot_v12_repro_s3_64n"
