@@ -116,7 +116,7 @@ if [ "$todo" -gt 0 ] && [ "${CHAIN:-0}" -gt 0 ] && [ -z "${SMOKE_STEPS:-}" ]; th
     get() { grep -oP "(?<=\b$1=)\S+" <<<"$info" | head -1 || true; }
     exc=$(get ExcNodeList); [ "$exc" = "(null)" ] && exc=""
     NEXT=$(CHAIN=$((CHAIN - 1)) sbatch --parsable --dependency="afterany:$SLURM_JOB_ID" \
-        --nodes="$SLURM_JOB_NUM_NODES" --qos="$(get QOS)" --partition="$(get Partition)" \
+        --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" --qos="$(get QOS)" --partition="$(get Partition)" \
         --time="$(get TimeLimit)" -J "$SLURM_JOB_NAME" ${exc:+--exclude="$exc"} "${PIPELINE_SCRIPT:-scripts/pipeline_leo.sh}")
     echo "queued successor $NEXT (CHAIN $((CHAIN - 1)) left after it)"
 fi

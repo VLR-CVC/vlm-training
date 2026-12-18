@@ -12,7 +12,8 @@
 # The bad-node list (BAD_NODES_FILE) is excluded from every job.
 # On a JUPITER login node (jp*) it submits scripts/pipeline_jup.sh instead, smoke jobs on `booster`:
 #   STAGES="configs/jupiter/elliot/repro_s2_32n.toml configs/jupiter/elliot/repro_s3_32n.toml" CHAIN=3 \
-#     scripts/submit_pipeline_leo.sh --nodes=32 --time=24:00:00
+#     scripts/submit_pipeline_leo.sh --nodes=32 --ntasks=32 --time=24:00:00
+# (JUPITER's submit filter rejects --cpus-per-task without --ntasks: "option --mincpus was used")
 set -eo pipefail
 : "${STAGES:?set STAGES to the stage configs, in order}"
 read -ra STAGE_LIST <<<"$STAGES"
@@ -30,7 +31,7 @@ mkdir -p "$SMOKE_DIR"
 prev="" ids=()
 for _ in "${STAGE_LIST[@]}"; do
     prev=$(env -u TRAIN_NODES -u CHAIN SMOKE_STEPS="${SMOKE_STEPS:-20}" sbatch --parsable \
-        --nodes="${SMOKE_NODES:-2}" "${SMOKE_SBATCH[@]}" --time=00:30:00 -J smoke_pipeline \
+        --nodes="${SMOKE_NODES:-2}" --ntasks="${SMOKE_NODES:-2}" "${SMOKE_SBATCH[@]}" --time=00:30:00 -J smoke_pipeline \
         --kill-on-invalid-dep=yes ${prev:+--dependency=afterok:$prev} ${EXCLUDE:+--exclude=$EXCLUDE} \
         "$PIPELINE")
     ids+=("$prev")

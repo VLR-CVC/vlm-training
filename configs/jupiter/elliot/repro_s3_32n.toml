@@ -10,7 +10,7 @@
 # Measured in the same recipe from their 3k checkpoint (elliot3k_repro, 64976659, 32 nodes, "muon"):
 # 13.1 s/step, ~2,500 tok/s/GPU.
 #   S2 -> S3 in one allocation: STAGES="configs/jupiter/elliot/repro_s2_32n.toml configs/jupiter/elliot/repro_s3_32n.toml" \
-#     CHAIN=3 scripts/submit_pipeline_leo.sh --nodes=32 --time=24:00:00
+#     CHAIN=3 scripts/submit_pipeline_leo.sh --nodes=32 --ntasks=32 --time=24:00:00
 [model]
 model_name = "elliot-mllm/elliot-vl-2b-v1.2-repro-s2"
 use_model_dir_config = true

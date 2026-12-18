@@ -2,7 +2,7 @@
 # JUPITER version of scripts/pipeline_leo.sh (same stages, handoff, restart, CHAIN and smoke logic; see
 # there), with JUPITER's env, launcher (multinode_jup.sh) and HF export job (dcp_to_hf_jup.sh):
 #   STAGES="configs/jupiter/elliot/repro_s2_32n.toml configs/jupiter/elliot/repro_s3_32n.toml" CHAIN=3 \
-#     sbatch --nodes=32 --time=24:00:00 scripts/pipeline_jup.sh
+#     sbatch --nodes=32 --ntasks=32 --time=24:00:00 scripts/pipeline_jup.sh  # --ntasks: JUPITER's submit filter
 # or with the smoke test first: scripts/submit_pipeline_leo.sh (detects JUPITER).
 #SBATCH -D .
 #SBATCH --job-name=pipeline_jup
