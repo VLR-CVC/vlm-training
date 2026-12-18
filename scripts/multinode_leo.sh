@@ -36,8 +36,10 @@ echo "nodes ${nodes[*]} head $head_node job $SLURM_JOB_ID (training on $TRAIN_NO
 # (numa_wrapper.sh, job 2259891 on JUPITER). Node-local /tmp, not Lustre: with
 # several nodes writing one Lustre cache, inductor's mkdir(exist_ok=True) raced
 # into FileExistsError (job 64171713). Each node compiles into its own copy.
-export TORCHINDUCTOR_CACHE_DIR="/tmp/$USER-$SLURM_JOB_ID/inductor"
-export TRITON_CACHE_DIR="/tmp/$USER-$SLURM_JOB_ID/triton"
+# A pipeline stage (QWEN_STAGE) gets its own, not the previous stage's kernels.
+CC="/tmp/$USER-$SLURM_JOB_ID${QWEN_STAGE:+-stage$QWEN_STAGE}"
+export TORCHINDUCTOR_CACHE_DIR="$CC/inductor"
+export TRITON_CACHE_DIR="$CC/triton"
 
 export PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1 LOGLEVEL=INFO
 export OMP_NUM_THREADS=8

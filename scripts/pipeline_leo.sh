@@ -37,13 +37,15 @@
 #SBATCH --output=/leonardo_scratch/fast/EUHPC_E07_125/ockier1/logs/%x_%j.out
 
 set -eo pipefail
-source scripts/leo_env.sh  # python >= 3.11 (tomllib)
+# scripts/pipeline_jup.sh sources this file with the JUPITER ENV_SCRIPT / LAUNCHER / EXPORT_SCRIPT / PIPELINE_SCRIPT / LOG_DIR
+source "${ENV_SCRIPT:-scripts/leo_env.sh}"  # python >= 3.11 (tomllib)
+LOG_DIR="${LOG_DIR:-$LEO_BASE/logs}"
 : "${STAGES:?set STAGES to the stage configs, in order}"
 read -ra STAGE_LIST <<<"$STAGES"
 ALL_NODES="${TRAIN_NODES:-$SLURM_JOB_NUM_NODES}"
 BASE_ARGS="${TRAIN_ARGS:-}"
 # SIGUSR1 (10 min before the walltime) only reaches this shell: touch the file the trainer polls
-export QWEN_STOP_FILE="${QWEN_STOP_FILE:-$LEO_BASE/logs/stop_$SLURM_JOB_ID}"
+export QWEN_STOP_FILE="${QWEN_STOP_FILE:-$LOG_DIR/stop_$SLURM_JOB_ID}"
 trap 'echo "SIGUSR1: walltime close, asking training to save and stop"; touch "$QWEN_STOP_FILE"' USR1
 
 # toml -> "output_dir total_steps model_dir FROZEN_PREFIX|TRAINED" for the export check. FROZEN =
@@ -99,7 +101,7 @@ if [ -n "${SMOKE_DIR:-}" ] && [ -z "${SMOKE_STEPS:-}" ]; then
     waited=0
     until [ -e "$SMOKE_DIR/PASSED" ]; do
         bad=$(sacct -X -n -P -o JobID,State -j "${SMOKE_JOBS:?}" | grep -vE '\|(COMPLETED|PENDING|RUNNING|REQUEUED|CONFIGURING)$' || true)
-        [ -z "$bad" ] || { echo "smoke test failed, not training: ${bad//$'\n'/ }; logs in $LEO_BASE/logs/smoke_pipeline_*" >&2; exit 1; }
+        [ -z "$bad" ] || { echo "smoke test failed, not training: ${bad//$'\n'/ }; logs in $LOG_DIR/smoke_pipeline_*" >&2; exit 1; }
         [ "$waited" -lt "${SMOKE_WAIT_MIN:-20}" ] || { echo "smoke test not done after $waited min, not training" >&2; exit 1; }
         echo "waiting for smoke test $SMOKE_JOBS ($SMOKE_DIR)"
         sleep 60; waited=$((waited + 1))
@@ -115,7 +117,7 @@ if [ "$todo" -gt 0 ] && [ "${CHAIN:-0}" -gt 0 ] && [ -z "${SMOKE_STEPS:-}" ]; th
     exc=$(get ExcNodeList); [ "$exc" = "(null)" ] && exc=""
     NEXT=$(CHAIN=$((CHAIN - 1)) sbatch --parsable --dependency="afterany:$SLURM_JOB_ID" \
         --nodes="$SLURM_JOB_NUM_NODES" --qos="$(get QOS)" --partition="$(get Partition)" \
-        --time="$(get TimeLimit)" -J "$SLURM_JOB_NAME" ${exc:+--exclude="$exc"} scripts/pipeline_leo.sh)
+        --time="$(get TimeLimit)" -J "$SLURM_JOB_NAME" ${exc:+--exclude="$exc"} "${PIPELINE_SCRIPT:-scripts/pipeline_leo.sh}")
     echo "queued successor $NEXT (CHAIN $((CHAIN - 1)) left after it)"
 fi
 
@@ -126,7 +128,7 @@ export_hf() {  # $1 stage index; skipped when an export exists or was already su
     mkdir -p "$out/models"
     RUN_DIR="$out" BASE="$FIRST_MODEL_DIR" OUT="$out/models/final" \
         FROZEN_PREFIX="${CHECK[$1]%|*}" TRAINED="${CHECK[$1]#*|}" \
-        sbatch --parsable -J "dcp_to_hf_$(basename "$out")" scripts/dcp_to_hf_leo.sh >"$flag"
+        sbatch --parsable -J "dcp_to_hf_$(basename "$out")" "${EXPORT_SCRIPT:-scripts/dcp_to_hf_leo.sh}" >"$flag"
     echo "stage $1: HF export job $(cat "$flag") -> $out/models/final"
 }
 
@@ -162,7 +164,7 @@ for i in "${!STAGE_LIST[@]}"; do
     fi
     echo "stage $i ${CFG[$i]} on ${NODES[$i]} nodes from step ${step:-0}: $args"
     t0=$(date +%s)
-    CONFIG_FILE="${CFG[$i]}" TRAIN_NODES="${NODES[$i]}" TRAIN_ARGS="$args" bash scripts/multinode_leo.sh &
+    QWEN_STAGE=$i CONFIG_FILE="${CFG[$i]}" TRAIN_NODES="${NODES[$i]}" TRAIN_ARGS="$args" bash "${LAUNCHER:-scripts/multinode_leo.sh}" &
     pid=$!
     while true; do
         wait "$pid" && rc=0 || rc=$?

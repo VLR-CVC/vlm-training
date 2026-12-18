@@ -1,0 +1,77 @@
+# JUPITER port of configs/leonardo/elliot/repro_s3_64n.toml: same recipe and GBS 512; 32 nodes x MBS 4
+# instead of 64 x MBS 2 (96 GB cards; op-level SAC peaked at ~61 GiB at MBS 4 in sft3k_repro_5k_32n).
+# Data read in place from nekrasov2's JUPITER copy (B3 is v12, as in their original run).
+# ElliotVL v1.2 reproduction, stage 3 (SFT): everything trained, from repro_s2_32n (JUPITER).
+# Their run sft_v12_128n (elliot_sft_v12_leonardo_args_iter25000.txt, last job 56202076): Muon as S1,
+# Adam (0.9, 0.99) eps 1e-5, wd 0.01, clip 1.0, cosine 2e-5 -> 2e-6 over 25000 steps, 1% warmup,
+# GBS 512 x 8192 packed (buffer 128), 4 MP, sqrt-N weighted CE per row (ELLIOT_SQRT_LOSS=1), fp32 masters,
+# --finetune (fresh optimizer). Data sft_pool_v12_mix (their original v12 B3) with their answer format;
+# packed rows WITHOUT cross-document attention. Their final loss 0.5260 (step 25000); step 1 0.9371.
+# Measured in the same recipe from their 3k checkpoint (elliot3k_repro, 64976659, 32 nodes, "muon"):
+# 13.1 s/step, ~2,500 tok/s/GPU.
+#   S2 -> S3 in one allocation: STAGES="configs/jupiter/elliot/repro_s2_32n.toml configs/jupiter/elliot/repro_s3_32n.toml" \
+#     CHAIN=3 scripts/submit_pipeline_leo.sh --nodes=32 --time=24:00:00
+[model]
+model_name = "elliot-mllm/elliot-vl-2b-v1.2-repro-s2"
+use_model_dir_config = true
+image_positions = "1d"  # theirs: one arange per row (ours resets per document)
+train_vit = true
+train_llm = true
+train_mlp = true
+
+[wandb]
+run_name = "elliot_v12_repro_s3_32n_jup"
+project_name = "elliot_v12_repro"
+entity_name = "ELLIOT-CVC"
+log_topk = false
+
+[training]
+model_dir = "/e/scratch/open-sci-mm/ockier1/checkpoints/elliot_v12_repro_s2_32n_jup/models/final"
+processor_dir = "/e/project1/open-sci-mm/ockier1/models/qwen35_2b_so400m_base"  # same tokenizer, Qwen processor
+chat_template = "assets/chat_template_elliot_nothink.jinja"  # ElliotVL qwen3-vl-nothink
+output_dir = "/e/scratch/open-sci-mm/ockier1/checkpoints/elliot_v12_repro_s3_32n_jup"
+total_steps = 25000
+warmup_steps = 250  # 1%
+save_steps = 1000
+scheduler_type = "cosine"
+lr_mlp = 2e-5
+lr_vit = 2e-5
+lr_llm = 2e-5
+min_lr_ratio = 0.1  # 2e-5 -> 2e-6
+adam_betas = [0.9, 0.99]
+eps = 1e-5
+optimizer = "muon_fused"
+muon_adjust_lr = "match_rms_adamw"  # theirs: lr * 0.2 * sqrt(max(A, B))
+weight_decay = 0.01
+max_grad_norm = 1.0
+loss_chunks = 16
+selective_ac_freq = 1
+selective_ac_op = true  # theirs: full block recompute, all 24 layers
+selective_ac_vision = true
+tpi_multiplier = 1  # 32 nodes x 4 GPUs x MBS 4 x GA 1 = 512 rows x 8192
+tp_size = 1
+data_parallel = "fsdp"
+reshard_after_forward = "never"
+compile = true
+precompile = true
+dynamo_recompile_limit = 64
+grad_reduce_dtype = "float32"
+deterministic = false
+clear_cache_vram = 0
+
+[data]
+data_path = "configs/jupiter/sft_pool_v12_mix_elliot.yaml"
+seq_len = 8192
+max_pixels = 4194304  # 4 MP
+max_image_size = 8192
+loss_unit = "row"
+loss_sqrt = true  # ElliotVL ELLIOT_SQRT_LOSS=1: w = 1/sqrt(N) per document, sum(w CE)/sum(w) per row
+assistant_prefix = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+label_turn_newline = false  # ElliotVL: "\n" after <|im_end|> opens the next turn
+microbatch_size = 4
+tokens_per_microbatch = 0
+shuffle_buffer_size = 1000
+packing_buffer_size = 128
+max_samples_per_sequence = 100
+repeat = true
+save_dataloader_state = true

@@ -22,7 +22,7 @@
 #SBATCH --output=/leonardo_scratch/fast/EUHPC_E07_125/ockier1/logs/%x_%j.out
 
 set -eo pipefail
-source scripts/leo_env.sh
+source "${ENV_SCRIPT:-scripts/leo_env.sh}"  # scripts/dcp_to_hf_jup.sh: JUPITER env
 
 CKPT=""
 for d in $(ls -d "$RUN_DIR"/checkpoint-step-* 2>/dev/null | sort -rV); do

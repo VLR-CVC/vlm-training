@@ -10,10 +10,17 @@
 # SMOKE_WAIT_MIN) and exits without training if a smoke job failed. Failed smoke jobs make the later
 # ones in the chain unrunnable; --kill-on-invalid-dep removes those from the queue.
 # The bad-node list (BAD_NODES_FILE) is excluded from every job.
+# On a JUPITER login node (jp*) it submits scripts/pipeline_jup.sh instead, smoke jobs on `booster`:
+#   STAGES="configs/jupiter/elliot/repro_s2_32n.toml configs/jupiter/elliot/repro_s3_32n.toml" CHAIN=3 \
+#     scripts/submit_pipeline_leo.sh --nodes=32 --time=24:00:00
 set -eo pipefail
 : "${STAGES:?set STAGES to the stage configs, in order}"
 read -ra STAGE_LIST <<<"$STAGES"
-L=/leonardo_scratch/large/userexternal/$USER
+if [[ $(hostname -s) == jp* ]]; then  # JUPITER
+    L=/e/scratch/open-sci-mm/ockier1 PIPELINE=scripts/pipeline_jup.sh SMOKE_SBATCH=(--partition=booster)
+else
+    L=/leonardo_scratch/large/userexternal/$USER PIPELINE=scripts/pipeline_leo.sh SMOKE_SBATCH=(--qos=boost_qos_dbg)
+fi
 BAD_NODES_FILE="${BAD_NODES_FILE:-$L/bad_nodes.txt}"
 # one "<node> <date> <reason>" per line; "#" lines are suspects, not excluded
 EXCLUDE=$( [ -f "$BAD_NODES_FILE" ] && grep -v '^#' "$BAD_NODES_FILE" | awk 'NF{print $1}' | paste -sd, || true)
@@ -23,13 +30,13 @@ mkdir -p "$SMOKE_DIR"
 prev="" ids=()
 for _ in "${STAGE_LIST[@]}"; do
     prev=$(env -u TRAIN_NODES -u CHAIN SMOKE_STEPS="${SMOKE_STEPS:-20}" sbatch --parsable \
-        --nodes="${SMOKE_NODES:-2}" --qos=boost_qos_dbg --time=00:30:00 -J smoke_pipeline \
+        --nodes="${SMOKE_NODES:-2}" "${SMOKE_SBATCH[@]}" --time=00:30:00 -J smoke_pipeline \
         --kill-on-invalid-dep=yes ${prev:+--dependency=afterok:$prev} ${EXCLUDE:+--exclude=$EXCLUDE} \
-        scripts/pipeline_leo.sh)
+        "$PIPELINE")
     ids+=("$prev")
 done
 SMOKE_JOBS=$(IFS=,; echo "${ids[*]}")
 echo "smoke jobs $SMOKE_JOBS -> $SMOKE_DIR"
 
-full=$(SMOKE_JOBS="$SMOKE_JOBS" sbatch --parsable ${EXCLUDE:+--exclude=$EXCLUDE} "$@" scripts/pipeline_leo.sh)
+full=$(SMOKE_JOBS="$SMOKE_JOBS" sbatch --parsable ${EXCLUDE:+--exclude=$EXCLUDE} "$@" "$PIPELINE")
 echo "full run $full (starts training only once $SMOKE_DIR/PASSED exists)"
