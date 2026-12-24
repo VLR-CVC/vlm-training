@@ -37,9 +37,10 @@ echo "nodes ${nodes[*]} head $head_node job $SLURM_JOB_ID (training on $TRAIN_NO
 # several nodes writing one Lustre cache, inductor's mkdir(exist_ok=True) raced
 # into FileExistsError (job 64171713). Each node compiles into its own copy.
 # A pipeline stage (QWEN_STAGE) gets its own, not the previous stage's kernels.
-CC="/tmp/$USER-$SLURM_JOB_ID${QWEN_STAGE:+-stage$QWEN_STAGE}"
-export TORCHINDUCTOR_CACHE_DIR="$CC/inductor"
-export TRITON_CACHE_DIR="$CC/triton"
+# Not named CC: the gcc module exports CC=gcc, and triton runs $CC as the C compiler (smoke 282200).
+COMPILE_CACHE="/tmp/$USER-$SLURM_JOB_ID${QWEN_STAGE:+-stage$QWEN_STAGE}"
+export TORCHINDUCTOR_CACHE_DIR="$COMPILE_CACHE/inductor"
+export TRITON_CACHE_DIR="$COMPILE_CACHE/triton"
 
 export PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1 LOGLEVEL=INFO
 export OMP_NUM_THREADS=8
