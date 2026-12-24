@@ -8,7 +8,7 @@
 # 56.2M, their paths and weights) with their answer format; packed rows WITHOUT cross-document attention.
 # Their final loss 0.5128 (step 15000); step 5 2.927.
 #   CONFIG_FILE=configs/jupiter/elliot/repro_s2_32n.toml \
-#     sbatch --nodes=32 --ntasks=32 --time=24:00:00 scripts/multinode_jup.sh
+#     sbatch --nodes=32 --ntasks=32 --time=12:00:00 scripts/multinode_jup.sh
 [model]
 model_name = "elliot-mllm/elliot-vl-2b-v1.2-repro-s1"
 use_model_dir_config = true
@@ -20,7 +20,7 @@ vision_balance = "node"  # mandatory: spread ViT work over the node's 4 DP ranks
 
 [wandb]
 run_name = "elliot_v12_repro_s2_32n_jup"
-project_name = "elliot_v12_repro"
+project_name = "elliot_v12_repro_clean"  # decontaminated-data run; elliot_v12_repro = core Leonardo chain only
 entity_name = "ELLIOT-CVC"
 log_topk = false
 
@@ -43,7 +43,7 @@ optimizer = "muon_fused"
 muon_adjust_lr = "match_rms_adamw"  # theirs: lr * 0.2 * sqrt(max(A, B))
 weight_decay = 0.01
 max_grad_norm = 1.0
-loss_chunks = 16
+loss_chunks = 8  # JUPITER sweep 20261218_bal: +1.8% tok/s vs 16, peak 61.3 GB at MBS 4
 selective_ac_freq = 1
 selective_ac_op = true  # theirs: full block recompute, 16 layers
 selective_ac_vision = true
@@ -59,7 +59,7 @@ deterministic = false
 clear_cache_vram = 0
 
 [data]
-data_path = "configs/jupiter/midtrain_v2_mix_elliot.yaml"
+data_path = "configs/jupiter/midtrain_v2_mix_elliot_clean.yaml"
 seq_len = 8192
 max_pixels = 4194304  # 4 MP
 max_image_size = 8192

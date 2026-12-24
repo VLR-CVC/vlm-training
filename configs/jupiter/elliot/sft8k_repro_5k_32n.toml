@@ -4,7 +4,7 @@
 # sqrt loss, empty think block). Same recipe and GBS 512 = 32 nodes x 4 GPUs x MBS 2 x GA 2;
 # only paths change. Data: sft_pool_v12 from nekrasov2's JUPITER copy (B3 is v12, not v13).
 #   CONFIG_FILE=configs/jupiter/elliot/sft8k_repro_5k_32n.toml \
-#     sbatch --nodes=32 --ntasks=32 --time=24:00:00 scripts/multinode_jup.sh
+#     sbatch --nodes=32 --ntasks=32 --time=12:00:00 scripts/multinode_jup.sh
 # Benchmark (short throughput runs): scripts/perf_sweep_jup.sh.
 [model]
 model_name = "elliot-mllm/elliot-vl-2b-v1.2-sft-8k-step"

@@ -11,8 +11,8 @@
 # ones in the chain unrunnable; --kill-on-invalid-dep removes those from the queue.
 # The bad-node list (BAD_NODES_FILE) is excluded from every job.
 # On a JUPITER login node (jp*) it submits scripts/pipeline_jup.sh instead, smoke jobs on `booster`:
-#   STAGES="configs/jupiter/elliot/repro_s2_32n.toml configs/jupiter/elliot/repro_s3_32n.toml" CHAIN=3 \
-#     scripts/submit_pipeline_leo.sh --nodes=32 --ntasks=32 --time=24:00:00
+#   STAGES="configs/jupiter/elliot/repro_s2_32n.toml configs/jupiter/elliot/repro_s3_32n.toml" CHAIN=4 \
+#     scripts/submit_pipeline_leo.sh --nodes=32 --ntasks=32 --time=12:00:00  # JUPITER QOS normal: 12 h max
 set -eo pipefail
 : "${STAGES:?set STAGES to the stage configs, in order}"
 read -ra STAGE_LIST <<<"$STAGES"
