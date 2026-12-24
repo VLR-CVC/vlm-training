@@ -20,6 +20,7 @@ already-sharded state dict.
 | [docs/METRICS.md](docs/METRICS.md) | what tokens/s, TFLOP/s and MFU actually count |
 | [INSTALL.md](INSTALL.md) | the environment, and why each pin exists |
 | [SCALABILITY.md](SCALABILITY.md) | measured throughput, one node to 64 nodes |
+| [AGENTS.md](AGENTS.md) | working on the clusters: rules, job submission, pipeline, HPC management |
 | `train/config.py` | **the reference for every config field** |
 
 ## Key features
