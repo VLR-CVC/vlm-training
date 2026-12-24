@@ -45,7 +45,8 @@ read -ra STAGE_LIST <<<"$STAGES"
 ALL_NODES="${TRAIN_NODES:-$SLURM_JOB_NUM_NODES}"
 BASE_ARGS="${TRAIN_ARGS:-}"
 # SIGUSR1 (10 min before the walltime) only reaches this shell: touch the file the trainer polls
-export QWEN_STOP_FILE="${QWEN_STOP_FILE:-$LOG_DIR/stop_$SLURM_JOB_ID}"
+# always per job: sbatch exports the environment, so a successor would inherit the parent's (already touched) file
+export QWEN_STOP_FILE="$LOG_DIR/stop_$SLURM_JOB_ID"
 trap 'echo "SIGUSR1: walltime close, asking training to save and stop"; touch "$QWEN_STOP_FILE"' USR1
 
 # toml -> "output_dir total_steps model_dir FROZEN_PREFIX|TRAINED" for the export check. FROZEN =
