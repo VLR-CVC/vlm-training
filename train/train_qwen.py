@@ -43,6 +43,7 @@ from train.utils import (
     peak_bf16_tflops,
 )
 from train.optimizer import create_optimizer
+from train import manifest
 from train.checkpoint import (
     save_distributed_checkpoint,
     load_distributed_checkpoint,
@@ -452,6 +453,16 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
         self.time_last_log += save_time
         self._ckpt_time = save_time
         self._ckpt_time_total += save_time
+        if self.if_log_rank():
+            self._manifest(manifest.checkpoint, self.training_args.output_dir, self.global_step,
+                           save_s=round(save_time, 1))
+
+    def _manifest(self, fn, *args, **kwargs):
+        # run.json is for the tracker: a failed write must never stop training
+        try:
+            fn(*args, **kwargs)
+        except Exception as e:
+            logger.warning(f"run manifest: {fn.__name__} failed: {e!r}")
 
     def load_checkpoint(self, step_num, ckpt_dir=None):
         # where to read the resume checkpoint from; defaults to output_dir
@@ -650,6 +661,16 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
                 raise Exception("Could not found initial checkpoint, killing run")
             optimizer, scheduler = self.load_checkpoint(resume_step, load_dir)
 
+        if self.if_log_rank():
+            ta = self.training_args
+            if ta.resume_checkpoint:  # a branch when it resumes another run's checkpoint
+                same = os.path.realpath(load_dir) == os.path.realpath(ta.output_dir)
+                parent = None if same else manifest.origin(os.path.join(load_dir, f"checkpoint-step-{resume_step}"))
+            else:
+                parent = manifest.origin(ta.init_dcp) or (None if ta.random_init else manifest.origin(ta.model_dir))
+            self._manifest(manifest.start, ta.output_dir, total_steps=ta.total_steps, dashboard=ta.dashboard, stage=ta.stage,
+                           start_step=self.global_step, parent=parent)
+
         # helps with the compile warmup
         if self.training_args.precompile and self.training_args.compile:
             from train.precompile import precompile
@@ -760,6 +781,8 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
 
         # make sure every rank has finished writing before tearing down NCCL
         torch.distributed.barrier()
+        if self.if_log_rank():
+            self._manifest(manifest.end, self.training_args.output_dir, self.global_step)
         torch.distributed.destroy_process_group()
 
 if __name__ == "__main__":

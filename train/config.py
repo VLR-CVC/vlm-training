@@ -155,6 +155,10 @@ class Training:
     """show this run on the HPC tracker (main training runs only). The tracker reads it
     from the `Training(...)` line this config prints at startup."""
 
+    stage: str = ""
+    """the recipe stage this run trains, e.g. "S1", "S2", "S3". Written to the run manifest and
+    its HF export stamps; the HPC tracker labels the run with it. Not a pipeline job's part index."""
+
     # whether to resume from previous checkpoints or not
     resume_checkpoint: bool = False
 

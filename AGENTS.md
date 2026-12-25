@@ -175,6 +175,14 @@ nodes for cluster-wide failures.
   smoke tests, evals or ablations. Code older than fe8aa69 rejects the field; don't start it with one of
   the new TOMLs. The tracker parses the step, `checkpoint at step N saved`, `loaded ... weights from`
   and `Training(... output_dir=..., total_steps=...)` lines: changing them breaks the dashboard.
+- `stage = "S1" | "S2" | "S3"` under `[training]`: the recipe stage the run trains. It goes into the
+  manifest and the export stamps, and labels the run on the tracker. A pipeline job's position index is
+  a *part* ("part 2/2" in its log), not a stage. Code older than the commit that added it rejects the field.
+- Run manifest (`train/manifest.py`): rank 0 keeps `<output_dir>/run.json` (run id, recipe stage, parent
+  run and step, one entry per job and per checkpoint), rewritten atomically; a failed write only logs a
+  warning. `utils/dcp_to_hf.py` stamps every HF export with `elliot_run.json` (run, run id, step,
+  source checkpoint), so a copy of the export still says where it came from. Keep both: the tracker
+  ties evals to runs through them. Self-check: `python -m train.manifest`.
 
 ### Evaluation
 

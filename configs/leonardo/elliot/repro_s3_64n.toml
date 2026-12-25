@@ -25,6 +25,7 @@ log_topk = false
 
 [training]
 dashboard = true
+stage = "S3"
 model_dir = "/leonardo_scratch/large/userexternal/tockierp/checkpoints/elliot_v12_repro_s2_64n/models/final"
 processor_dir = "/leonardo_scratch/fast/EUHPC_E07_125/ockier1/models/qwen35_2b_so400m_base"  # same tokenizer, Qwen processor
 chat_template = "assets/chat_template_elliot_nothink.jinja"  # ElliotVL qwen3-vl-nothink

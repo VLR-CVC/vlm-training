@@ -22,6 +22,7 @@ from safetensors.torch import save_file
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from models.qwen3_5.checkpoint import build_meta, materialize, state_dict_adapter
+from train.manifest import STAMP, stamp_export
 
 def convert(ckpt_dir: Path, base: Path, out: Path, dtype: torch.dtype = torch.bfloat16) -> None:
     model = build_meta(base, seq_len=1024)  # seq_len only sizes RoPE caches
@@ -43,10 +44,12 @@ def convert(ckpt_dir: Path, base: Path, out: Path, dtype: torch.dtype = torch.bf
 
     out.mkdir(parents=True, exist_ok=True)
     for f in base.iterdir():
-        # weights come from the checkpoint: skip the base's shards and their index
-        if f.is_file() and f.suffix != ".safetensors" and f.name != "model.safetensors.index.json":
+        # weights come from the checkpoint: skip the base's shards, their index and its provenance
+        if f.is_file() and f.suffix != ".safetensors" and f.name not in (
+                "model.safetensors.index.json", STAMP, "SOURCE_CHECKPOINT"):
             shutil.copy2(f, out / f.name)
     total = save_sharded(hf_sd, out)
+    stamp_export(str(ckpt_dir), str(out))  # elliot_run.json: run + step, travels with copies of the export
     print(f"wrote {len(hf_sd)} tensors, {total / 2**30:.2f} GiB -> {out}")
 
 

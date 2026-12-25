@@ -95,7 +95,9 @@ for i in "${!STAGE_LIST[@]}"; do
     fi
     [ "$(complete_step "${OUT[$i]}")" = "${TOTAL[$i]}" ] || todo=$((todo + 1))
 done
-echo "job $SLURM_JOB_ID: ${#STAGE_LIST[@]} stages, $todo not finished; arch config from $FIRST_MODEL_DIR"
+# a part is a config's position in this job, not its recipe stage (S1/S2/S3: `stage` in the TOML)
+NPARTS=${#STAGE_LIST[@]}
+echo "job $SLURM_JOB_ID: $NPARTS parts, $todo not finished; arch config from $FIRST_MODEL_DIR"
 
 # ---- smoke gate: a full run starts only after its smoke test passed
 if [ -n "${SMOKE_DIR:-}" ] && [ -z "${SMOKE_STEPS:-}" ]; then
@@ -136,7 +138,7 @@ export_hf() {  # $1 stage index; skipped when an export exists or was already su
     RUN_DIR="$out" BASE="$FIRST_MODEL_DIR" OUT="$out/models/final" \
         FROZEN_PREFIX="${CHECK[$1]%|*}" TRAINED="${CHECK[$1]#*|}" \
         sbatch --parsable -J "dcp_to_hf_$(basename "$out")" "${EXPORT_SCRIPT:-scripts/dcp_to_hf_leo.sh}" >"$flag"
-    echo "stage $1: HF export job $(cat "$flag") -> $out/models/final"
+    echo "part $(($1 + 1))/$NPARTS: HF export job $(cat "$flag") -> $out/models/final"
 }
 
 # ---- pass 2: train
@@ -145,13 +147,13 @@ for i in "${!STAGE_LIST[@]}"; do
     out=${OUT[$i]} total=${TOTAL[$i]}
     step=$(complete_step "$out")
     if [ "$step" = "$total" ]; then
-        echo "stage $i ${CFG[$i]}: done (step $total)"
+        echo "part $((i + 1))/$NPARTS ${CFG[$i]}: done (step $total)"
         export_hf "$i"
         continue
     fi
-    [ ! -e "$QWEN_STOP_FILE" ] || { echo "walltime close: not starting stage $i" >&2; exit 1; }
+    [ ! -e "$QWEN_STOP_FILE" ] || { echo "walltime close: not starting part $((i + 1))/$NPARTS" >&2; exit 1; }
     if [ -n "${SMOKE_STEPS:-}" ] && [ "$trained_here" -gt 0 ]; then
-        echo "smoke: one stage per job, stage $i is for the next one"; exit 0
+        echo "smoke: one part per job, part $((i + 1))/$NPARTS is for the next one"; exit 0
     fi
     trained_here=$((trained_here + 1))
     args="$BASE_ARGS"
@@ -169,7 +171,7 @@ for i in "${!STAGE_LIST[@]}"; do
         # reshuffle so the resume does not replay the batches of steps 1..step
         [ -f "$out/checkpoint-step-$step/dataloader_state_rank0.pth" ] || args+=" --data.seed-offset $step"
     fi
-    echo "stage $i ${CFG[$i]} on ${NODES[$i]} nodes from step ${step:-0}: $args"
+    echo "part $((i + 1))/$NPARTS ${CFG[$i]} on ${NODES[$i]} nodes from step ${step:-0}: $args"
     t0=$(date +%s)
     QWEN_STAGE=$i CONFIG_FILE="${CFG[$i]}" TRAIN_NODES="${NODES[$i]}" TRAIN_ARGS="$args" bash "${LAUNCHER:-scripts/multinode_leo.sh}" &
     pid=$!
@@ -177,18 +179,18 @@ for i in "${!STAGE_LIST[@]}"; do
         wait "$pid" && rc=0 || rc=$?
         kill -0 "$pid" 2>/dev/null || break  # still running: wait was interrupted by the trap
     done
-    [ "$rc" = 0 ] || { echo "stage $i: training exited with $rc" >&2; exit "$rc"; }
+    [ "$rc" = 0 ] || { echo "part $((i + 1))/$NPARTS: training exited with $rc" >&2; exit "$rc"; }
     step=$(complete_step "$out")
     if [ "$step" != "$total" ]; then
-        [ -e "$QWEN_STOP_FILE" ] && echo "stage $i: saved step $step before the walltime; the successor resumes" >&2 \
-            || echo "stage $i ended at checkpoint ${step:-none}, expected $total" >&2
+        [ -e "$QWEN_STOP_FILE" ] && echo "part $((i + 1))/$NPARTS: saved step $step before the walltime; the successor resumes" >&2 \
+            || echo "part $((i + 1))/$NPARTS ended at checkpoint ${step:-none}, expected $total" >&2
         exit 1
     fi
-    echo "stage $i done in $(( ($(date +%s) - t0) / 60 )) min"
+    echo "part $((i + 1))/$NPARTS done in $(( ($(date +%s) - t0) / 60 )) min"
     export_hf "$i"
 done
 
-echo "all stages done"
+echo "all parts done"
 [ -z "${SMOKE_STEPS:-}" ] || { touch "$SMOKE_DIR/PASSED"; echo "smoke test PASSED: $SMOKE_DIR"; }
 if [ -n "$NEXT" ]; then
     scancel "$NEXT" && echo "cancelled successor $NEXT (nothing left to run)"
