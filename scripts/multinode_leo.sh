@@ -16,7 +16,7 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=32
 #SBATCH --gres=gpu:4
-#SBATCH --mem=480G
+#SBATCH --mem=482G  # boost_qos_bprod needs >= 31280G per 65-node job (QOSMinMemory with 480G)
 #SBATCH --exclusive
 #SBATCH --time=00:30:00
 #SBATCH --signal=B:USR1@600

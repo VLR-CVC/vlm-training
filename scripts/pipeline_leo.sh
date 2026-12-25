@@ -30,7 +30,7 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=32
 #SBATCH --gres=gpu:4
-#SBATCH --mem=480G
+#SBATCH --mem=482G  # boost_qos_bprod needs >= 31280G per 65-node job (QOSMinMemory with 480G)
 #SBATCH --exclusive
 #SBATCH --time=00:30:00
 #SBATCH --signal=B:USR1@600
@@ -116,10 +116,16 @@ if [ "$todo" -gt 0 ] && [ "${CHAIN:-0}" -gt 0 ] && [ -z "${SMOKE_STEPS:-}" ]; th
     info=$(scontrol show job -o "$SLURM_JOB_ID")
     get() { grep -oP "(?<=\b$1=)\S+" <<<"$info" | head -1 || true; }
     exc=$(get ExcNodeList); [ "$exc" = "(null)" ] && exc=""
-    NEXT=$(CHAIN=$((CHAIN - 1)) sbatch --parsable --dependency="afterany:$SLURM_JOB_ID" \
+    mem=$(get MinMemoryNode)  # the header default may be stale; bprod rejects too little memory (309720)
+    # a failed submission must not kill a job that already holds its nodes
+    if NEXT=$(CHAIN=$((CHAIN - 1)) sbatch --parsable --dependency="afterany:$SLURM_JOB_ID" \
         --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" --qos="$(get QOS)" --partition="$(get Partition)" \
-        --time="$(get TimeLimit)" -J "$SLURM_JOB_NAME" ${exc:+--exclude="$exc"} "${PIPELINE_SCRIPT:-scripts/pipeline_leo.sh}")
-    echo "queued successor $NEXT (CHAIN $((CHAIN - 1)) left after it)"
+        --time="$(get TimeLimit)" ${mem:+--mem="$mem"} -J "$SLURM_JOB_NAME" ${exc:+--exclude="$exc"} \
+        "${PIPELINE_SCRIPT:-scripts/pipeline_leo.sh}"); then
+        echo "queued successor $NEXT (CHAIN $((CHAIN - 1)) left after it)"
+    else
+        NEXT=""; echo "WARNING: successor submission failed; training without a successor" >&2
+    fi
 fi
 
 export_hf() {  # $1 stage index; skipped when an export exists or was already submitted

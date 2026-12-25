@@ -70,6 +70,7 @@ and models in `/e/project1/open-sci-mm/ockier1`; data in `/e/data1/mmlaion/...`.
 - **JUPITER power cap:** GH200 modules are capped at 680 W by design; lowering the CPU cap
   (`sbatch --comment`) gives the GPU more.
 - **bprod needs >= 65 nodes:** use `--nodes=65` with `TRAIN_NODES=64`; the spare node is idle.
+  It also needs >= 31,280 GB per job: `--mem=482G` per node (480G is rejected with `QOSMinMemory`).
 - **Compile cache** is per job and per pipeline stage in node-local `/tmp` (a shared Lustre cache
   raced). The first step of a stage takes ~5 min (compile + data warmup); that is normal.
 
@@ -108,6 +109,11 @@ with `SMOKE_STEPS` / `SMOKE_DIR` set, one job per stage chained `afterok`.
 
 Every stage config must have its **own `output_dir`**: a run pointed at an existing output dir
 resumes from whatever checkpoint is there.
+
+**Every long run goes through `pipeline_leo.sh` with `CHAIN>=1`** (one stage = one entry in
+`STAGES`), never plain `multinode_leo.sh`. The `afterany` successor is queued at the start, so it
+also covers crashes, node failures and hangs, not only the walltime; it is cancelled when every
+stage is done. 244618 (plain launcher) died on a head-node store timeout and sat dead for 10 h.
 
 ### Walltime, resume, data position
 
