@@ -170,6 +170,11 @@ nodes for cluster-wide failures.
 - Prefer dependency chains (`afterok` / `afterany`, `--kill-on-invalid-dep=yes`) over babysitting.
   Long CPU work on Leonardo can run as 30-min `boost_qos_dbg` jobs that resubmit themselves until a
   marker file says done (example: `code_snapshots/contam_leo_*/scan_dbg.sh`).
+- HPC tracker dashboard (smol, `/hpc`): only runs with `dashboard = true` under `[training]` show up
+  (the trainer prints it in its `Training(...)` startup line). Set it on main training runs only, not
+  smoke tests, evals or ablations. Code older than fe8aa69 rejects the field; don't start it with one of
+  the new TOMLs. The tracker parses the step, `checkpoint at step N saved`, `loaded ... weights from`
+  and `Training(... output_dir=..., total_steps=...)` lines: changing them breaks the dashboard.
 
 ### Evaluation
 
