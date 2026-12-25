@@ -151,6 +151,10 @@ class Training:
     # where to checkpoint
     output_dir: str = "checkpoints"
 
+    dashboard: bool = False
+    """show this run on the HPC tracker (main training runs only). The tracker reads it
+    from the `Training(...)` line this config prints at startup."""
+
     # whether to resume from previous checkpoints or not
     resume_checkpoint: bool = False
 
