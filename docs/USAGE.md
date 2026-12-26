@@ -24,8 +24,7 @@ python -m pytest models/tests/test_configs_parse.py
 ## Installation
 
 See [INSTALL.md](../INSTALL.md). Summary: `torch==2.14.0`, `transformers==5.16.1`,
-python 3.13, plus `flash-linear-attention` and `causal-conv1d` for Qwen3.5's
-linear-attention layers.
+python 3.13, plus `attn_gym[linear]` for Qwen3.5's linear-attention layers.
 
 ```bash
 pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu130

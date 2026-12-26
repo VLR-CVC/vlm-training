@@ -1,0 +1,73 @@
+# ElliotVL v1.2 SFT 25k adapted locally for Video QA (GPUs 2,3, FSDP, fused Muon,
+# vision data balancing, rolling packing, online AVDecoder video decoding).
+# Based on configs/leonardo/elliot/sft8k_repro_5k_32n.toml.
+#   CUDA_VISIBLE_DEVICES=2,3 ./scripts/finetune.sh --config configs/local/elliot_v12_25k_video.toml
+[model]
+model_name = "elliot-mllm/elliot-vl-2b-v1.2-sft-25k-step"
+use_model_dir_config = true
+image_positions = "1d"
+vision_balance = "node"
+train_vit = true
+train_llm = true
+train_mlp = true
+
+[wandb]
+run_name = "elliot_v12_25k_video_local"
+project_name = "elliot_video_local"
+entity_name = "ELLIOT-CVC"
+log_topk = false
+
+[training]
+model_dir = "/data/151-2/users/tockier/hf_models/elliot_v12_sft25k"
+processor_dir = "/data/151-1/users/tockier/qwen_finetune/cache/qwen35_2b"  # same tokenizer, Qwen3.5 processor
+chat_template = "assets/chat_template_elliot_nothink.jinja"
+output_dir = "/data/151-2/users/tockier/qwen_finetune/checkpoints/elliot_v12_25k_video_local"
+total_steps = 500
+warmup_steps = 25
+save_steps = 250
+scheduler_type = "cosine"
+lr_mlp = 2e-5
+lr_vit = 2e-5
+lr_llm = 2e-5
+min_lr_ratio = 0.1
+adam_betas = [0.9, 0.99]
+eps = 1e-5
+optimizer = "muon_fused"
+muon_adjust_lr = "match_rms_adamw"
+weight_decay = 0.01
+max_grad_norm = 1.0
+selective_ac_freq = 1
+selective_ac_op = true
+selective_ac_vision = true
+tpi_multiplier = 4  # 2 GPUs x MBS 2 x GA 4 = 16 rows x 8192 = 131k tokens/step
+tp_size = 1
+data_parallel = "fsdp"
+reshard_after_forward = "never"
+compile = true
+precompile = false
+dynamo_recompile_limit = 64
+grad_reduce_dtype = "float32"
+deterministic = false
+clear_cache_vram = 0
+
+[data]
+data_path = "/data/151-2/users/tockier/datasets/llava_video_178k/wds_0_30_s_raw"
+seq_len = 8192
+max_pixels = 4194304
+max_image_size = 8192
+video_fps = 2.0
+video_max_frames = 32
+video_max_side = 448
+loss_unit = "row"
+loss_sqrt = true
+assistant_prefix = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+label_turn_newline = false
+microbatch_size = 2
+tokens_per_microbatch = 0
+rolling_packing = true
+shuffle_buffer_size = 128
+packing_buffer_size = 128
+max_samples_per_sequence = 100
+num_workers = 2
+repeat = true
+save_dataloader_state = false
