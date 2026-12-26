@@ -33,7 +33,7 @@ from train.logger import init_logger, logger, Color
 
 _LOG_SLOTS = 10
 from train.utils import (
-    MASTER_DTYPES,
+    REDUCE_DTYPES,
     clip_grad_norm_ours,
     cast_master_weights,
     set_determinism,
@@ -43,6 +43,7 @@ from train.utils import (
     peak_bf16_tflops,
 )
 from train.optimizer import create_optimizer
+from train import manifest
 from train.checkpoint import (
     save_distributed_checkpoint,
     load_distributed_checkpoint,
@@ -55,7 +56,7 @@ from train.training_debug import (
     build_debug_profiler,
 )
 from train.flops_estimation import build_flops_model
-from train.metrics import TrainLogging
+from train.metrics import TrainLogging, VISION_TIMER
 
 torch._inductor.config.fx_graph_cache = True
 if torch.cuda.is_available():
@@ -174,6 +175,7 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             world_size=self.dp_size,
             data_parallel_group=self.dp_mesh.get_group() if self.dp_mesh is not None else None,
             num_workers=self.data_args.num_workers,
+            seed_offset=self.data_args.seed_offset,
         )
 
         task_encoder, extra_ds_kwargs = build_task_encoder(
@@ -236,6 +238,8 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
         self._start_step = 0
         self.data_time_delta = 0.0   # data loading summed over the step's micro-batches
         self._flag_stream = None
+        # touched by the job script on SIGUSR1 before the walltime (or by hand): save and exit
+        self._stop_file = os.environ.get("QWEN_STOP_FILE")
 
         self.time_last_log = time.perf_counter()
         self.color = Color()
@@ -297,6 +301,13 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             ep=self.training_args.ep_size,
             image_positions=self.model_args.image_positions,
         )
+        if self.model_args.vision_balance:
+            axes = {"node": "dp_local", "dp": "dp"}
+            if self.model_args.vision_balance not in axes:
+                raise ValueError(f"model.vision_balance {self.model_args.vision_balance!r} not in {list(axes)}")
+            mesh = self.parallel_dims.get_optional_mesh(axes[self.model_args.vision_balance])
+            # None: one rank in the group, nothing to balance
+            self.model.vision_balance_group = mesh.get_group() if mesh is not None else None
         if self.model_args.num_mtp_layers and self.training_args.loss_chunks <= 1:
             raise ValueError(
                 "MTP needs loss_chunks > 1: the unchunked path takes one logits "
@@ -311,11 +322,13 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
         # per GPU: a TP group shares one micro-batch, so each rank does 1/tp of it
         self.tp_size = tp
         self.peak_tflops_per_gpu = peak_bf16_tflops(self.device)
+        # per-rank vision compute for the gathered perf rows (train/vision_timer.py)
+        VISION_TIMER.enabled = self.wandb_args.log_topk
         logger.info(f"MFU peak: {self.peak_tflops_per_gpu} TFLOPS ({torch.cuda.get_device_name(self.device)})")
 
         set_trainable_parts(self.model_args, self.model)
 
-        master_dtype = cast_master_weights(self.model, self.training_args.master_dtype)
+        master_dtype = cast_master_weights(self.model)
         logger.info(f"master weights in {master_dtype}")
 
         if self.training_args.dynamo_recompile_limit > 0:
@@ -335,7 +348,7 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             selective_ac_op=self.training_args.selective_ac_op,
             selective_ac_vision=self.training_args.selective_ac_vision,
             param_dtype=torch.bfloat16, # always BF16
-            reduce_dtype=MASTER_DTYPES[self.training_args.grad_reduce_dtype],
+            reduce_dtype=REDUCE_DTYPES[self.training_args.grad_reduce_dtype],
             reshard_after_forward=self.training_args.reshard_after_forward == "always",
         )
         logger.info(f"tp={tp} sp={enable_sp} compile={self.training_args.compile} "
@@ -355,6 +368,16 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
                 load_text_weights(self.model, self.training_args.text_model_dir)
             if self.training_args.load_vision_model:
                 load_vision_weights(self.model, self.training_args.vision_model_dir)
+        elif self.training_args.init_dcp not in ("NULL", ""):
+            import torch.distributed.checkpoint as dcp
+
+            # same {"model": ...} key as save_checkpoint; DCP reshards to this run's mesh
+            dcp.load({"model": self.model}, checkpoint_id=self.training_args.init_dcp)
+            with torch.no_grad():
+                for p in self.model.parameters():
+                    p.copy_(p.to(torch.bfloat16))  # == the bf16 HF export of that checkpoint
+            self.model.retie_weights()
+            logger.info(f"loaded weights from DCP {self.training_args.init_dcp} (rounded to bf16)")
         # or we load the weights of the saved/original model
         elif not self.training_args.random_init:
             load_hf(self.model, model_dir)
@@ -380,6 +403,13 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             )
             torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MIN)
             return bool(flag.item())
+
+    def _stop_requested(self) -> bool:
+        """Rank 0 looks for the stop file; one tiny all-reduce so every rank stops at the same step."""
+        if not self._stop_file:
+            return False
+        found = self.if_log_rank() and os.path.exists(self._stop_file)
+        return not self._all_ranks_have_batch(not found)  # MIN over ranks: any rank False -> stop
 
     def create_optimizer(self):
         self.optimizer, self.scheduler = create_optimizer(
@@ -423,6 +453,16 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
         self.time_last_log += save_time
         self._ckpt_time = save_time
         self._ckpt_time_total += save_time
+        if self.if_log_rank():
+            self._manifest(manifest.checkpoint, self.training_args.output_dir, self.global_step,
+                           save_s=round(save_time, 1))
+
+    def _manifest(self, fn, *args, **kwargs):
+        # run.json is for the tracker: a failed write must never stop training
+        try:
+            fn(*args, **kwargs)
+        except Exception as e:
+            logger.warning(f"run manifest: {fn.__name__} failed: {e!r}")
 
     def load_checkpoint(self, step_num, ckpt_dir=None):
         # where to read the resume checkpoint from; defaults to output_dir
@@ -490,6 +530,7 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             except StopIteration:
                 return
 
+            batch.pop("__restore_key__", None)
             ntokens = batch.pop("num_tokens")
             self.samples_since_last_log += batch.pop("num_samples")
             if self._batch_log is not None:
@@ -514,6 +555,7 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
     def train_step(self, batches, optimizer):
         from train.step import forward_backward
 
+        VISION_TIMER.new_step()
         s_model = time.perf_counter()
         accumulated, local_tokens, global_tokens = forward_backward(
             self.model,
@@ -619,6 +661,16 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
                 raise Exception("Could not found initial checkpoint, killing run")
             optimizer, scheduler = self.load_checkpoint(resume_step, load_dir)
 
+        if self.if_log_rank():
+            ta = self.training_args
+            if ta.resume_checkpoint:  # a branch when it resumes another run's checkpoint
+                same = os.path.realpath(load_dir) == os.path.realpath(ta.output_dir)
+                parent = None if same else manifest.origin(os.path.join(load_dir, f"checkpoint-step-{resume_step}"))
+            else:
+                parent = manifest.origin(ta.init_dcp) or (None if ta.random_init else manifest.origin(ta.model_dir))
+            self._manifest(manifest.start, ta.output_dir, total_steps=ta.total_steps, dashboard=ta.dashboard, stage=ta.stage,
+                           start_step=self.global_step, parent=parent)
+
         # helps with the compile warmup
         if self.training_args.precompile and self.training_args.compile:
             from train.precompile import precompile
@@ -703,6 +755,11 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
                         _cprof_active = False
                         dump_cprofile(_cprof, self.training_args.output_dir, self.rank())
 
+                    if self._stop_requested():
+                        if self.if_log_rank():
+                            logger.info(f"{self._stop_file} exists: stopping at step {self.global_step}, saving")
+                        break  # end_run saves the checkpoint
+
                     if self.may_save() and self.global_step < self.training_args.total_steps:
                         self.save_checkpoint()
 
@@ -724,6 +781,8 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
 
         # make sure every rank has finished writing before tearing down NCCL
         torch.distributed.barrier()
+        if self.if_log_rank():
+            self._manifest(manifest.end, self.training_args.output_dir, self.global_step)
         torch.distributed.destroy_process_group()
 
 if __name__ == "__main__":

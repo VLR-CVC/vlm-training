@@ -77,6 +77,14 @@ class Model:
     as ElliotVL was trained and is served; needed to continue from its checkpoints.
     """
 
+    vision_balance: str = ""
+    """
+    Spread vision-encoder work evenly over DP ranks (`models/common/data_balance.py`).
+    "" (default): off, each rank encodes its own images. "node": over the dp ranks
+    of one node, so the exchange stays on NVLink. "dp": over all dp ranks, across
+    the cluster. `perf/vit_imbalance_*` times only the encoder, not the exchange.
+    """
+
     attention_kind: str = ""
     """
     Replaces the decoder's whole attention schedule. Only for `model_type`
@@ -132,8 +140,24 @@ class Training:
     Ours supports dual model thinking mode fusion during the SFT stage.
     """
 
+    init_dcp: str = "NULL"
+    """
+    Take the weights from this `checkpoint-step-N` DCP dir (an earlier stage's run) instead of
+    `model_dir`, which then only gives the architecture config. Model only: optimizer, step and
+    scheduler start fresh. The weights are rounded to bf16, so the run starts from exactly what
+    the stage's HF export (`utils/dcp_to_hf.py`) would hold, without waiting for that export.
+    """
+
     # where to checkpoint
     output_dir: str = "checkpoints"
+
+    dashboard: bool = False
+    """show this run on the HPC tracker (main training runs only). The tracker reads it
+    from the `Training(...)` line this config prints at startup."""
+
+    stage: str = ""
+    """the recipe stage this run trains, e.g. "S1", "S2", "S3". Written to the run manifest and
+    its HF export stamps; the HPC tracker labels the run with it. Not a pipeline job's part index."""
 
     # whether to resume from previous checkpoints or not
     resume_checkpoint: bool = False
@@ -151,14 +175,6 @@ class Training:
     # its buffers (expert_bias_E included), the step count and the scheduler come
     # back, while AdamW starts from zeros.
     #
-    # Turn it off to resume a checkpoint written by "foreach_sr": that optimizer
-    # keeps exp_avg/exp_avg_sq as plain local tensors (adamw_sr.py), so DCP saved
-    # them with no sharding -- every rank wrote the same key and only one shard
-    # survived. 20 of the 1254 params in the 35B-A3B run are sharded unevenly, and
-    # those raise `Size mismatch between saved torch.Size([1, 1152]) and current:
-    # torch.Size([5, 1152])` on load; the rest would silently load one stranger's
-    # moments. Checkpoints written by the torch.optim impls ("fused", "foreach")
-    # hold DTensors and restore correctly.
     resume_optimizer: bool = True
 
     # "will checkpoint each `save_steps`"
@@ -196,7 +212,7 @@ class Training:
     adam_betas: tuple[float, float] = (0.9, 0.999)
     """
     AdamW (beta1, beta2). torchtitan's `default_adamw` uses (0.9, 0.95). `eps` and
-    this are passed to "foreach_sr" and the torch.optim implementations; torchao's
+    this are passed to the torch.optim implementations and Muon; torchao's
     ignore them.
     """
     weight_decay: float = 0.01
@@ -341,13 +357,14 @@ class Training:
 
     optimizer: str = "adamw"
     """
-    "adamw" or "muon". "muon" (`train/optimizer.py`, torchtitan's DistMuon math) updates
-    every >=2-D weight except embeddings, lm_head, conv kernels and pos/patch
-    embeddings with Muon; those and all 1-D params stay on AdamW ("foreach_sr"
-    semantics, `adam_betas`/`eps`, stochastic rounding for bf16 masters). Both use
+    "adamw", "muon" or "muon_fused". "muon" (`train/optimizer.py`, torchtitan's DistMuon
+    math) updates every >=2-D weight except embeddings, lm_head, conv kernels and pos/patch
+    embeddings with Muon; those and all 1-D params stay on torch's AdamW (`adam_betas`/`eps`). Both use
     the same per-group lr (lr_llm/lr_mlp/lr_vit) and `weight_decay`; with
     `muon_adjust_lr = "match_rms_adamw"` an AdamW lr carries over. `adamw_impl` is
-    ignored.
+    ignored. "muon_fused" is microsoft/dion's distributed Muon (`pip install
+    git+https://github.com/microsoft/dion.git`): each rank orthogonalizes ~1/W of the
+    matrices; same Newton-Schulz as "muon" on dion's Triton kernels; fp32 masters, 1-D FSDP/DDP mesh.
     """
     muon_momentum: float = 0.95
     muon_nesterov: bool = True
@@ -358,21 +375,13 @@ class Training:
 
     adamw_impl: str = "torchao"
     """
-    Which AdamW implementation to use: "foreach_sr", "torchao", "foreach",
-    "fused", "forloop", "fp8", "8bit" or "4bit". `train/optimizer.py:ADAMW_IMPLS`
-    is the authority.
+    Which AdamW implementation to use: "torchao", "foreach", "fused", "forloop",
+    "fp8", "8bit" or "4bit". `train/optimizer.py:ADAMW_IMPLS` is the authority.
+    Master weights are always fp32.
 
-    "foreach_sr" (`train/adamw_sr.py`) is ours and is what production runs: the
-    same update as torchao's `_AdamW` including stochastic rounding, but batched
-    through `_foreach_*` instead of a per-parameter compiled step. Measured
-    1.790 -> 1.267 s per step single-node on the 9B, +41% throughput.
-
-    "torchao" is torchao's unquantized `_AdamW`. It also honours
-    `adamw_stochastic_round`, which is what makes `master_dtype = "bfloat16"`
-    safe. Its step is a per-parameter
+    "torchao" is torchao's unquantized `_AdamW`. Its step is a per-parameter
     `torch.compile(single_param_adam)` rather than a `_foreach_*` batch, so it
-    trades a few hundred kernel launches per step for halving the optimizer
-    state. Switch to "foreach" (and accept round-to-nearest) if that shows up.
+    costs a few hundred kernel launches per step; "foreach" / "fused" batch them.
 
     `fused` is **not compatible with `tp_size > 1`**: TP leaves some parameters
     as DTensors and some as plain tensors, and the fused kernel does not support them
@@ -380,28 +389,6 @@ class Training:
     "fp8" is torchao's `AdamWFp8`,  quantizes only the two AdamW moments,
 
     "8bit" and "4bit" are torchao's `AdamW8bit` / `AdamW4bit`
-    """
-
-    adamw_stochastic_round: bool = True
-    """
-    Round the parameter update stochastically instead of to nearest. Only has
-    an effect on bf16 parameters (`master_dtype = "bfloat16"`) and only with
-    the torchao implementations; with any other `adamw_impl` it is ignored with
-    a warning.
-    """
-
-    master_dtype: str = "bfloat16"
-    """
-    Dtype of the master weights the optimizer updates: "float32" or "bfloat16".
-    Storage only, and parameters only: compute is bf16 (FSDP `param_dtype`).
-
-    "bfloat16" is the default and needs `adamw_stochastic_round` to stay true,
-    which needs a torchao `adamw_impl`. It takes the optimizer's per-parameter
-    footprint from 16 bytes (4 param + 4 grad + 8 moments) to 8, i.e. 35.1 -> 17.5
-    GiB per GPU for 9B at tp=4, dp=1. FSDP keeps this: `MixedPrecisionPolicy`
-    reduces gradients in fp32 but casts the sharded gradient back to the parameter
-    dtype (`_fsdp_collectives.py`, `_to_dtype_if_needed(reduce_output, orig_dtype)`),
-    so the fp32 buffer is transient, per bucket.
     """
 
     # torch dynamo compiler
@@ -465,7 +452,12 @@ class Data:
     shuffle_buffer_size: int = 100
     max_samples_per_sequence: int = 100
     packing_buffer_size: int = 100
-    """Samples held for first-fit-decreasing packing into rows."""
+    """Samples held for packing into rows."""
+
+    rolling_packing: bool = False
+    """Pack one micro-batch at a time, first-fit in arrival order, and return the rest to
+    the buffer: only full rows leave. False packs the whole buffer first-fit-decreasing,
+    so each buffer ends in partly filled rows."""
 
     max_image_size: int = 1024
     """Longest image side in pixels; larger images are downscaled before the processor sees them."""
@@ -517,6 +509,12 @@ class Data:
     save_dataloader_state: bool = True
     """
     when true `energon` saves and loads the dataloader state like with the train state
+    """
+
+    seed_offset: int = 0
+    """
+    energon's `WorkerConfig.seed_offset`: a different shuffle of the same data, e.g. for a resume
+    without dataloader state that should not replay the batches of steps 1..N
     """
 
     restore_dataloader_state: bool = True

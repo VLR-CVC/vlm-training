@@ -3,61 +3,30 @@
 #SBATCH --nodes=64
 #SBATCH --ntasks=64
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=288
 #SBATCH --gpus-per-node=4
 #SBATCH --time=4:00:00
 #SBATCH --partition=booster
 #SBATCH --exclusive
 #SBATCH --job-name=qwen_test
+# No --cpus-per-task here: since 2026-12-18 JUPITER's job_submit_filter rejects any job that sets it
+# ("option --mincpus was used"); --exclusive gets the whole node and the srun step asks for the cores.
+#SBATCH --signal=B:USR1@600
 
 #SBATCH --output=logs_jup/%j/log_%x.out
 #SBATCH --error=logs_jup/%j/errors/rank_%t.err
 
-nodes=( $( scontrol show hostnames $SLURM_JOB_NODELIST ) )
-nodes_array=($nodes)
-head_node=${nodes_array[0]}
+# TRAIN_NODES=N trains on the first N nodes of the allocation (default all); TRAIN_ARGS (and the older
+# JUP_EXTRA_ARGS) override config fields. 10 min before the walltime Slurm sends SIGUSR1 to this shell
+# (--signal=B:USR1@600), which touches $QWEN_STOP_FILE; training then saves a checkpoint and exits.
+TRAIN_NODES="${TRAIN_NODES:-$SLURM_JOB_NUM_NODES}"
+nodes=( $(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n "$TRAIN_NODES") )
+head_node=${nodes[0]}
 head_node_ip=$(srun --nodes=1 --ntasks=1 -w "$head_node" hostname --ip-address)
 
-echo Node IP: $head_node_ip
+echo Node IP: $head_node_ip "(training on $TRAIN_NODES of $SLURM_JOB_NUM_NODES nodes)"
 
-export WANDB_MODE=offline
-# NOT inherited. The login shell exports WANDB_DIR and --export=ALL carries it in,
-# and in the shell job 2268024 was submitted from that value was
-# /e/project1/jureap59/ockier1/cache/wandb/runs -- a different project allocation,
-# whose quota we do not have, so wandb died with
-#   OSError: [Errno 122] Disk quota exceeded: '.../offline-run-20261010_231758-fgdsqyjl'
-# before the run could log anything. Same trap as the jureap59 miniforge path below.
-# Pinned to open-sci-mm's scratch, which has the room (25.9 of 214.7 TB used).
-# wandb puts runs in $WANDB_DIR/wandb/offline-run-*, which is what sync_wandb_jup.sh expects.
-export WANDB_DIR="${JUP_WANDB_DIR:-/e/scratch/open-sci-mm/ockier1/wandb}"
-export WANDB_CACHE_DIR="$WANDB_DIR/cache"
-mkdir -p "$WANDB_DIR" "$WANDB_CACHE_DIR"
+source scripts/jup_env.sh
 echo "wandb dir: $WANDB_DIR"
-
-# Same trap as WANDB_DIR, for every other cache. These are derived from the login
-# shell's CACHE_ROOT/XDG_CACHE_HOME and carried in by --export=ALL already
-# expanded, so a job inherits whichever project the submitting shell had active.
-# Job 2268024 was submitted from a jureap59 shell and left
-# /e/project1/jureap59/ockier1/cache/{attention_gym,nv} behind holding nothing but
-# lock files -- we have no quota on that allocation. Pinned so where a job caches
-# does not depend on who launched it.
-CACHE_ROOT="${JUP_CACHE_ROOT:-/e/project1/open-sci-mm/ockier1/cache}"
-export CACHE_ROOT
-export XDG_CACHE_HOME="$CACHE_ROOT"
-# attn_gym's CuTeDSL kernels. ATTN_GYM_CUTE_CACHE_DIR wins over XDG_CACHE_HOME and
-# is used verbatim, so it carries the attention_gym/cute suffix itself -- see
-# get_cache_path() in attn_gym/_backends/cute/cache.py.
-export ATTN_GYM_CUTE_CACHE_DIR="$CACHE_ROOT/attention_gym/cute"
-export CUDA_CACHE_PATH="$CACHE_ROOT/nv"
-export TRITON_HOME="$CACHE_ROOT/triton"
-export TILELANG_CACHE_DIR="$CACHE_ROOT/tilelang"
-export TILELANG_TMP_DIR="$CACHE_ROOT/tilelang/tmp"
-mkdir -p "$ATTN_GYM_CUTE_CACHE_DIR" "$CUDA_CACHE_PATH" "$TRITON_HOME" "$TILELANG_TMP_DIR"
-# TRITON_CACHE_DIR is deliberately NOT set here: the per-job compile cache below
-# owns it.
-
-export HF_HUB_OFFLINE=1
-export DOMAIN_BLACKLIST=github.com,huggingface.co
 
 export OMP_NUM_THREADS=64
 export OPENBLAS_NUM_THREADS=64
@@ -78,21 +47,12 @@ export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:T
 # replay (job 2259891, `misaligned address` on step 5). QWEN_COMPILE_CACHE points
 # at an existing cache to reuse it deliberately -- numa_wrapper.sh reads it and
 # appends the per-node suffix, so it has to reach the ranks, not just this shell.
-COMPILE_CACHE="${QWEN_COMPILE_CACHE:-${JUP_COMPILE_CACHE:-/e/scratch/open-sci-mm/ockier1/compile_cache/${SLURM_JOB_ID}}}"
+COMPILE_CACHE="${QWEN_COMPILE_CACHE:-${JUP_COMPILE_CACHE:-/e/scratch/open-sci-mm/ockier1/compile_cache/${SLURM_JOB_ID}${QWEN_STAGE:+_stage$QWEN_STAGE}}}"
 export QWEN_COMPILE_CACHE="$COMPILE_CACHE"
 export TORCHINDUCTOR_CACHE_DIR="$COMPILE_CACHE/inductor"
 export TRITON_CACHE_DIR="$COMPILE_CACHE/triton"
 mkdir -p "$TORCHINDUCTOR_CACHE_DIR" "$TRITON_CACHE_DIR"
 echo "compile cache: $COMPILE_CACHE"
-
-CONDA_ROOT="${JUP_CONDA_ROOT:-/e/project1/open-sci-mm/ockier1/envs/miniforge3}"
-TORCH_ENV="${JUP_TORCH_ENV:-/e/project1/open-sci-mm/ockier1/cache/conda/envs/torch_main_214}"
-source "$CONDA_ROOT/etc/profile.d/conda.sh"
-conda activate "$TORCH_ENV"
-source "${JUP_VENV:-/e/project1/open-sci-mm/ockier1/torchtitan/venv_214}/bin/activate"
-
-command -v module >/dev/null 2>&1 || source /etc/profile
-module load CUDA/13
 
 ulimit -l unlimited
 ulimit -s unlimited
@@ -110,19 +70,29 @@ CONFIG_FILE="${CONFIG_FILE:-configs/jupiter/qwen3_5_35b_a3b.toml}"
 # found and the job exited 127 after training finished cleanly -- job 2260406.
 CONV_HELPER="${SLURM_SUBMIT_DIR:-$(pwd)}/scripts/convert_final_checkpoint.sh"
 
-srun --cpu-bind=none \
+export QWEN_STOP_FILE="${QWEN_STOP_FILE:-$JUP_LOGS/stop_$SLURM_JOB_ID}"
+trap 'echo "SIGUSR1: walltime close, asking training to save and stop ($QWEN_STOP_FILE)"; touch "$QWEN_STOP_FILE"' USR1
+
+srun --cpu-bind=none --cpus-per-task="${SLURM_CPUS_ON_NODE:-288}" -N "$TRAIN_NODES" -n "$TRAIN_NODES" --nodelist="$(IFS=,; echo "${nodes[*]}")" \
         torchrun \
-        --nnodes=$SLURM_JOB_NUM_NODES\
+        --nnodes=$TRAIN_NODES \
         --nproc_per_node=$NGPUS \
         --rdzv_id 101 \
         --rdzv_backend c10d \
         --rdzv_endpoint="$head_node_ip:29500" \
         --no-python \
         ./numa_wrapper.sh python -m train.train_qwen --config "$CONFIG_FILE" \
-            ${JUP_EXTRA_ARGS:-}   # unquoted, word-split on purpose, as jup_scaling.sbatch does
+            ${JUP_EXTRA_ARGS:-} ${TRAIN_ARGS:-} &  # unquoted, word-split on purpose, as jup_scaling.sbatch does
+# B:USR1 reaches only this shell, and a trap runs only while `wait` waits, hence srun in background.
+pid=$!
+while true; do
+    wait "$pid" && rc=0 || rc=$?
+    kill -0 "$pid" 2>/dev/null || break  # still running: wait was interrupted by the trap
+done
 
 # batch-script body runs on the head node only -> convert final checkpoint once
-if [ "$(hostname -s)" = "$head_node" ]; then
+# (JUP_SKIP_CONVERT=1: scripts/pipeline_jup.sh exports each stage in its own job)
+if [ "$(hostname -s)" = "$head_node" ] && [ -z "${JUP_SKIP_CONVERT:-}" ]; then
     bash "$CONV_HELPER" "$CONFIG_FILE"
 fi
-
+exit "$rc"

@@ -1,0 +1,32 @@
+# Decontaminated copy of midtrain_v2_mix_elliot.yaml: manifests from clean_v12 (eval blacklist: sha exact or
+# dHash<=2 & pHash<=2 vs 30+ benchmarks, plus whole IDL docs of DocVQA_val; 5,802 entries / 0.01% dropped).
+# Weights = kept sample counts. Parquets unchanged; built by contam_jup_20261222e clean_splits.py (2026-12-22).
+# ElliotVL v1.2 stage-2 midtrain mix with their answer format, for the v1.2 reproduction
+# (configs/{leonardo,jupiter}/elliot/repro_s2_*.toml). Same paths and weights as midtrain_v2_mix.yaml;
+# assistant_think_mode as their manifests: none for idl / vora (no think block in the answer),
+# empty_if_missing for the pool_qa caption sources (wordnet, evalcap, wikicap).
+__module__: megatron.energon
+__class__: MetadatasetV2
+splits:
+  train:
+    blend:
+      - path: /e/data1/mmlaion/ockier1/elliot_data/clean_v12/data/processed/mt_idl_wds
+        weight: 19125997
+        dataset_config: /e/project1/open-sci-mm/ockier1/qwen4-9b/configs/jupiter/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref}
+      - path: /e/data1/mmlaion/ockier1/elliot_data/clean_v12/ElliotVL_data/processed/elliot_manifest_vora_full
+        weight: 28999302
+        dataset_config: /e/project1/open-sci-mm/ockier1/qwen4-9b/configs/jupiter/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref}
+      - path: /e/data1/mmlaion/ockier1/elliot_data/clean_v12/data/processed/mt_wordnetcap_wds
+        weight: 5346958
+        dataset_config: /e/project1/open-sci-mm/ockier1/qwen4-9b/configs/jupiter/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref, assistant_think_mode: empty_if_missing}
+      - path: /e/data1/mmlaion/ockier1/elliot_data/clean_v12/data/processed/mt_evalcap_wds
+        weight: 1729127
+        dataset_config: /e/project1/open-sci-mm/ockier1/qwen4-9b/configs/jupiter/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref, assistant_think_mode: empty_if_missing}
+      - path: /e/data1/mmlaion/ockier1/elliot_data/clean_v12/data/processed/mt_wikicap_wds
+        weight: 963926
+        dataset_config: /e/project1/open-sci-mm/ockier1/qwen4-9b/configs/jupiter/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref, assistant_think_mode: empty_if_missing}

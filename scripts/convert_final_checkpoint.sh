@@ -81,7 +81,7 @@ fi
 
 # Match the other model dirs: `save_file` inherits the umask and leaves the
 # weights mode 600, unreadable to the rest of the project group.
-chmod 644 "$OUT/model.safetensors" 2>/dev/null || true
+chmod 644 "$OUT"/model*.safetensors 2>/dev/null || true
 
 [ "$FINALIZE" = "1" ] || exit 0
 

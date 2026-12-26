@@ -57,8 +57,12 @@ def set_determinism(
     torch.distributed.tensor._random.manual_seed(seed, world_mesh)
 
 def set_trainable_parts(model_args: ModelArgs, model):
+    # ElliotVL: merger.norm is SigLIP2's post_layernorm (ViT weights), frozen with the ViT as in the original recipe
+    vit_norm = "vision_encoder.merger.norm." if type(model).__name__ == "ElliotModel" else None
     for n, p in model.named_parameters():
-        if n.startswith(("vision_encoder.merger.", "vision_encoder.deepstack_mergers.")):
+        if vit_norm and n.startswith(vit_norm):
+            p.requires_grad = model_args.train_vit
+        elif n.startswith(("vision_encoder.merger.", "vision_encoder.deepstack_mergers.")):
             p.requires_grad = model_args.train_mlp
         elif n.startswith("vision_encoder."):
             p.requires_grad = model_args.train_vit
@@ -130,22 +134,26 @@ def clip_grad_norm_ours(model, max_norm: float, norm_type: float = 2.0):
         clip_grad_norm_mixed(depths, max_norm, norm_type),
     )
 
-MASTER_DTYPES = {"float32": torch.float32, "bfloat16": torch.bfloat16}
+REDUCE_DTYPES = {"float32": torch.float32, "bfloat16": torch.bfloat16}  # grad_reduce_dtype
 
-def cast_master_weights(model, master_dtype: str) -> torch.dtype:
-    """Cast the optimizer's master copy of the *parameters* to ``master_dtype``.
-    It only casts the weights and not other parameters/buffer (e.g. RoPE)"""
-    if master_dtype not in MASTER_DTYPES:
-        raise ValueError(
-            f"master_dtype must be one of {sorted(MASTER_DTYPES)}, got {master_dtype!r}"
-        )
-    dtype = MASTER_DTYPES[master_dtype]
+def cast_master_weights(model) -> torch.dtype:
+    """Cast the optimizer's master copy of the *parameters* to fp32 (always; compute is bf16
+    through FSDP's ``param_dtype``). Buffers are left alone (e.g. the fp32 RoPE tables)."""
     for param in model.parameters():
-        param.data = param.data.to(dtype)
-    return dtype
+        param.data = param.data.to(torch.float32)
+    return torch.float32
 
-PERF_METRIC_NAMES = ("tps", "microbatch_time", "tflops", "mfu", "mem_gib")
-PERF_HIGHER_IS_BETTER = (True, False, True, True, False)
+# Per-rank row gathered by `_gather_perf`. The first len(PERF_METRIC_NAMES) columns get
+# slow/fast top-k; the rest feed only the summaries in `topk_metrics`.
+#   vit_ms        vision-encoder forward + backward compute, previous step (CUDA events)
+#   vit_kpatches  patches through the vision encoder, previous step, thousands
+#   vit_fwd_ms    the forward part of vit_ms
+#   vit_attn_m    sum over images of patches^2 (attention cost), millions
+#   step_time     this step's wall time, s (same on every rank)
+PERF_ROW = ("tps", "microbatch_time", "tflops", "mfu", "mem_gib", "vit_ms", "vit_kpatches",
+            "vit_fwd_ms", "vit_attn_m", "step_time")
+PERF_METRIC_NAMES = PERF_ROW[:7]
+PERF_HIGHER_IS_BETTER = (True, False, True, True, False, False, False)
 
 # dense bf16 tensor-core peak per GPU, for MFU
 PEAK_BF16_TFLOPS = {"A100": 312.0, "H100": 989.4, "H200": 989.4, "GH200": 989.4, "L40S": 362.1}
@@ -172,6 +180,29 @@ def topk_metrics(gathered, top_k: int) -> dict:
             metrics[f"perf_topk/{name}_slow_{r}_rank"] = int(worst_i[r].item())
             metrics[f"perf_topk/{name}_fast_{r}"] = best_v[r].item()
             metrics[f"perf_topk/{name}_fast_{r}_rank"] = int(best_i[r].item())
+
+    # data imbalance: the LLM's per-rank work is fixed by the packing, so the spread of
+    # vision compute is what the other ranks wait for at the next collective
+    col = {n: gathered[:, i] for i, n in enumerate(PERF_ROW)}
+    vit = col["vit_ms"]
+    if vit.max() > 0:
+        mean, vmax = vit.mean().item(), vit.max().item()
+        step_ms = col["step_time"].max().item() * 1e3
+        metrics.update({
+            "perf/vit_ms_mean": mean,
+            "perf/vit_ms_max": vmax,
+            "perf/vit_ms_min": vit.min().item(),
+            "perf/vit_fwd_ms_mean": col["vit_fwd_ms"].mean().item(),
+            "perf/vit_max_over_mean": vmax / max(mean, 1e-9),
+            # mean time a rank waits for the heaviest one = (max - mean) of vision compute
+            "perf/vit_imbalance_ms": vmax - mean,
+            # step_time is the gathering step's; vit_ms the step before (same config)
+            "perf/vit_imbalance_frac": (vmax - mean) / max(step_ms, 1e-9),
+            "perf/vit_kpatches_max_over_mean": (col["vit_kpatches"].max()
+                                                / col["vit_kpatches"].mean().clamp(min=1e-9)).item(),
+            "perf/vit_attn_max_over_mean": (col["vit_attn_m"].max()
+                                            / col["vit_attn_m"].mean().clamp(min=1e-9)).item(),
+        })
     return metrics
 
 class _MoELike(Protocol):
