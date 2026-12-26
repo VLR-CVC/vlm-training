@@ -1,5 +1,3 @@
-"""Tests for online video decoding via Energon's AVDecoder."""
-
 from __future__ import annotations
 
 import io
@@ -22,7 +20,6 @@ if not _av_decoder_mod.AV_DECODE_AVAILABLE:
 from data.cookers import cooker_video
 from data.energon_dataloader import PackedBatchEncoder
 from data.video_decode import decode_video_frames
-
 
 def _make_mp4_bytes(num_frames: int = 30, fps: int = 10, width: int = 160, height: int = 96) -> bytes:
     """Create a valid in-memory H.264 MP4 whose red channel ramps monotonically with frame index."""
@@ -47,13 +44,11 @@ def _make_mp4_bytes(num_frames: int = 30, fps: int = 10, width: int = 160, heigh
             container.mux(pkt)
     return buf.getvalue()
 
-
 def test_sample_decoder_returns_avdecoder():
     raw = _make_mp4_bytes(num_frames=20, fps=10)
     sd = SampleDecoder(image_decode="pil", av_decode="AVDecoder", video_decode_audio=False)
     decoded = sd({"__key__": "clip0", "mp4": raw, "json": b"{}"})
     assert isinstance(decoded["mp4"], AVDecoder)
-
 
 def test_decode_video_frames_basic_and_resize():
     # 3.0 s video at 10 fps (30 frames), 160x96
@@ -71,7 +66,6 @@ def test_decode_video_frames_basic_and_resize():
     reds = [float(np.asarray(f)[:, :, 0].mean()) for f in frames]
     assert reds == sorted(reds) and reds[-1] - reds[0] > 100
 
-
 def test_decode_video_frames_max_frames_cap_and_even_align():
     # 4.0 s video at 10 fps
     raw = _make_mp4_bytes(num_frames=40, fps=10, width=96, height=64)
@@ -83,7 +77,6 @@ def test_decode_video_frames_max_frames_cap_and_even_align():
     assert abs(eff_fps - 1.0) < 1e-3
     assert frames[0].size == (96, 64)
 
-
 def test_decode_video_frames_clip_subrange():
     # 4.0 s video; sample second half [2.0, 4.0] -> red channel should be high (>100)
     raw = _make_mp4_bytes(num_frames=40, fps=10, width=96, height=64)
@@ -94,7 +87,6 @@ def test_decode_video_frames_clip_subrange():
     assert abs(eff_fps - 2.0) < 1e-3
     first_red = float(np.asarray(frames[0])[:, :, 0].mean())
     assert first_red > 100
-
 
 def test_cooker_video_polylithic_and_llava():
     raw = _make_mp4_bytes(num_frames=20, fps=10)
@@ -148,7 +140,6 @@ def test_cooker_video_polylithic_and_llava():
     assert cooked2.videos[0]["decoder"] is dec
     assert cooked2.messages[0]["content"][0] == {"type": "video"}
     assert cooked2.messages[0]["content"][1] == {"type": "text", "text": "What happens?"}
-
 
 def test_encode_sample_skips_corrupt_video():
     class _DummyTokenizer:
