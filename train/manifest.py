@@ -1,10 +1,3 @@
-"""Run manifest: `<output_dir>/run.json`, the run's identity, jobs and checkpoints for the HPC tracker.
-
-Rank 0 rewrites the whole file atomically at job start, after every checkpoint and at the end, so
-a reader never sees half a file. HF exports of a checkpoint get `elliot_run.json` (see
-`stamp_export`): run.json stays in the output dir, the stamp travels with every copy of the export.
-"""
-
 import json
 import os
 import re
@@ -15,10 +8,8 @@ from pathlib import Path
 MANIFEST, STAMP = "run.json", "elliot_run.json"
 _CKPT = re.compile(r"^(?P<run>.+)/checkpoint-step-(?P<step>\d+)/?$")
 
-
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
-
 
 def _read(path: Path) -> dict | None:
     try:
@@ -26,12 +17,10 @@ def _read(path: Path) -> dict | None:
     except (OSError, ValueError):
         return None
 
-
 def _write(path: Path, data: dict) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(json.dumps(data, indent=1))
     os.replace(tmp, path)
-
 
 def origin(path: str | None, step: int | None = None) -> dict | None:
     """Where weights came from: a run's DCP checkpoint, a stamped HF export (its run and step), or a plain model dir."""
@@ -46,12 +35,10 @@ def origin(path: str | None, step: int | None = None) -> dict | None:
         return {"run": stamp["run"], "run_id": stamp.get("run_id"), "step": stamp["step"], "path": path}
     return {"run": None, "step": step, "path": path}
 
-
 def _job() -> dict:
     env = os.environ.get
     return {"job_id": env("SLURM_JOB_ID"), "cluster": env("SLURM_CLUSTER_NAME"),
             "nodes": int(env("SLURM_JOB_NUM_NODES", "0")) or None, "code_dir": os.getcwd()}
-
 
 def start(out: str, *, total_steps: int, dashboard: bool, stage: str, start_step: int, parent: dict | None) -> None:
     path = Path(out) / MANIFEST
@@ -61,7 +48,6 @@ def start(out: str, *, total_steps: int, dashboard: bool, stage: str, start_step
     m.update(total_steps=total_steps, dashboard=dashboard, stage=stage or None)
     m["jobs"].append({**_job(), "started_at": _now(), "start_step": start_step})
     _write(path, m)
-
 
 def checkpoint(out: str, step: int, **extra) -> None:
     path = Path(out) / MANIFEST
@@ -73,14 +59,12 @@ def checkpoint(out: str, step: int, **extra) -> None:
                              "saved_at": _now(), "job_id": os.environ.get("SLURM_JOB_ID"), **extra})
     _write(path, m)
 
-
 def end(out: str, step: int) -> None:
     path = Path(out) / MANIFEST
     m = _read(path)
     if m and m["jobs"]:
         m["jobs"][-1].update(ended_at=_now(), end_step=step)
         _write(path, m)
-
 
 def stamp_export(ckpt_dir: str, out: str) -> dict:
     """Write `<out>/elliot_run.json`: which run and step these HF weights are. Overwrites a stamp copied from a base."""
@@ -91,7 +75,6 @@ def stamp_export(ckpt_dir: str, out: str) -> dict:
              "source_checkpoint": o["path"], "exported_at": _now()}
     _write(Path(out) / STAMP, stamp)
     return stamp
-
 
 if __name__ == "__main__":  # self-check: python -m train.manifest
     import tempfile

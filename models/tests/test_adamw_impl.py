@@ -1,27 +1,18 @@
-"""`train.optimizer.build_adamw`: implementation selection, and the fp32 master cast.
-
-Everything here runs on CPU except the torchao variants, whose quantized
-moments are CUDA-only.
-"""
-
 import pytest
 import torch
 
 from train.optimizer import ADAMW_IMPLS, TORCHAO_ADAMW, build_adamw
 from train.utils import cast_master_weights
 
-
 def _groups(dtype=torch.float32, device="cpu"):
     p = torch.nn.Parameter(torch.randn(64, 64, dtype=dtype, device=device))
     return [{"params": [p], "lr": 1e-3, "weight_decay": 0.0}], p
-
 
 def _step(optimizer, p, n=3):
     for _ in range(n):
         p.grad = torch.randn_like(p) * 1e-3
         optimizer.step()
         optimizer.zero_grad(set_to_none=True)
-
 
 def test_torch_impls_select_the_right_kernel():
     for impl, flag in (("foreach", "foreach"), ("fused", "fused")):
@@ -35,18 +26,15 @@ def test_torch_impls_select_the_right_kernel():
     assert opt.param_groups[0]["foreach"] is False
     assert opt.param_groups[0]["fused"] is False
 
-
 def test_unknown_impl_raises():
     groups, _ = _groups()
     with pytest.raises(ValueError, match="adamw_impl must be one of"):
         build_adamw(groups, lr=1e-3, weight_decay=0.0, impl="adafactor")
 
-
 def test_config_default_impl_is_valid():
     from train.config import Training
 
     assert Training().adamw_impl in ADAMW_IMPLS
-
 
 @pytest.mark.cuda_only
 @pytest.mark.parametrize("impl", sorted(TORCHAO_ADAMW))
@@ -64,7 +52,6 @@ def test_torchao_impls_step(impl):
     assert p.dtype is dtype
     assert torch.isfinite(p).all()
     assert not torch.equal(p.detach(), before)
-
 
 class _RopeModel(torch.nn.Module):
     """A parameter and the shape of buffer the rope tables actually are:

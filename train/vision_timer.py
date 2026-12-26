@@ -64,5 +64,4 @@ class VisionTimer:
                 bwd += rec["b0"].elapsed_time(rec["b1"])
         return fwd, bwd, self._prev_counts[0], self._prev_counts[1]
 
-
 VISION_TIMER = VisionTimer()
