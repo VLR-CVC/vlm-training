@@ -55,9 +55,8 @@ pip install -r requirements.txt --extra-index-url https://download.pytorch.org/w
 ```
 
 - `torch==2.14.0`, `transformers==5.16.1`, python 3.13
-- `flash-linear-attention` + `causal-conv1d` for the Qwen3.5 linear-attention layers
-- `flash_qla` (optional): FLA dispatches the gated delta rule to it automatically,
-  worth -20% forward / -30% forward+backward on a GH200
+- `attn_gym[linear]` for the Qwen3.5 linear-attention layers (gated delta rule, causal
+  conv1d); do not also install `flash_qla`, see INSTALL.md
 - `flash_attn` (optional): worth 7-8% forward on a GH200. It *does* build on
   JUPITER's ARM nodes — INSTALL.md has the two workarounds. Without it the models
   fall back to `torch.nn.attention.varlen.varlen_attn`.
