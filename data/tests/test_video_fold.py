@@ -1,9 +1,3 @@
-"""A video folded into per-frame images gets HF Qwen3.5's MRoPE positions and keeps
-every pixel row, in sequence order, with images and videos interleaved.
-
-    QWEN35_PROCESSOR=<hf dir or hub id> python data/tests/test_video_fold.py
-"""
-
 import os
 import sys
 from pathlib import Path
@@ -16,11 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from data.model_batch import fold_video_frames, mrope_positions  # noqa: E402
 
-
 def frames(n, w, h, seed):
     g = torch.Generator().manual_seed(seed)
     return [Image.fromarray(torch.randint(0, 256, (h, w, 3), generator=g, dtype=torch.uint8).numpy()) for _ in range(n)]
-
 
 def hf_positions(input_ids, mm_types, image_grid, video_grid, merge):
     from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5Model
@@ -29,7 +21,6 @@ def hf_positions(input_ids, mm_types, image_grid, video_grid, merge):
     stub.get_vision_position_ids = Qwen3_5Model.get_vision_position_ids.__get__(stub)
     pos, _ = Qwen3_5Model.get_rope_index(stub, input_ids[None], mm_types[None], image_grid, video_grid.clone())
     return pos[:, 0].T  # (T, 3)
-
 
 def main():
     from transformers import AutoProcessor
@@ -77,7 +68,6 @@ def main():
     theirs = hf_positions(ids, inputs["mm_token_type_ids"][0], inputs["image_grid_thw"], vg, merge)
     assert torch.equal(ours, theirs.to(ours.dtype)), (ours - theirs).abs().max()
     print(f"ok: {len(ids)} tokens, {grid.shape[0]} vision items, video grids {vg.tolist()}")
-
 
 if __name__ == "__main__":
     main()
