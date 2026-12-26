@@ -21,17 +21,14 @@ STOP_TOKENS = ("<|im_end|>", "<|endoftext|>")
 PAD_TO = 512
 PLACEHOLDER_RE = re.compile(r"<(?:image|video)>\s*")
 
-
 def _norm(s: str) -> str:
     s = re.sub(r"<think>.*?</think>", "", s, flags=re.S)
     return re.sub(r"\s+", " ", s.strip().lower()).strip(".,!?;:\"'")
-
 
 def _mc_letter(s: str) -> str | None:
     s = re.sub(r"<think>.*?</think>", "", s, flags=re.S).strip()
     m = re.match(r"^(?:\(?([A-E])\)?)(?:[\.\)\:\s]|$)", s)
     return m.group(1) if m else None
-
 
 def _load_model(args, device: torch.device, dtype: torch.dtype):
     from models.qwen3_5.checkpoint import build_meta, load_hf, materialize
@@ -71,7 +68,6 @@ def _load_model(args, device: torch.device, dtype: torch.dtype):
     merge = raw["vision_config"]["spatial_merge_size"]
     return model, image_id, video_id, merge
 
-
 @contextmanager
 def _embeddings_in(model):
     emb = model.tok_embeddings
@@ -81,14 +77,12 @@ def _embeddings_in(model):
     finally:
         model.tok_embeddings = emb
 
-
 def _decode_video(path: str, *, fps: float, max_frames: int, max_side: int):
     from megatron.energon.av import AVDecoder
 
     with open(path, "rb") as f:
         dec = AVDecoder(f)
         return decode_video_frames(dec, fps=fps, max_frames=max_frames, max_side=max_side)
-
 
 @torch.no_grad()
 def generate_one(
@@ -188,7 +182,6 @@ def generate_one(
     answer = proc.tokenizer.decode(new, skip_special_tokens=True).strip()
     return answer, len(frames), eff_fps
 
-
 def _load_dataset_items(ann_path: str, video_root: str, limit: int) -> list[dict]:
     with open(ann_path) as f:
         rows = json.load(f) if ann_path.endswith(".json") else [json.loads(line) for line in f if line.strip()]
@@ -226,7 +219,6 @@ def _load_dataset_items(ann_path: str, video_root: str, limit: int) -> list[dict
             if limit > 0 and len(items) >= limit:
                 break
     return items
-
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -327,7 +319,6 @@ def main():
         print(f"\nNormalized exact match: {matched}/{total_with_gt} ({100.0 * matched / total_with_gt:.1f}%)", flush=True)
     if total_mc:
         print(f"Multiple-choice letter match: {mc_matched}/{total_mc} ({100.0 * mc_matched / total_mc:.1f}%)", flush=True)
-
 
 if __name__ == "__main__":
     main()
