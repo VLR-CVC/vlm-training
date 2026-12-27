@@ -51,12 +51,17 @@ def load_dataloader_state(output_dir: str, step, loader, data_rank: int) -> None
         raise RuntimeError(f"restoring dataloader state {path} failed (same node count as the saving run?); "
                            f"data.restore_dataloader_state=false resumes without it") from e
 
-def save_distributed_checkpoint(output_dir: str, step, state_dict: dict, rank: int, is_log_rank: bool) -> None:
+def save_distributed_checkpoint(output_dir: str, step, state_dict: dict, rank: int, is_log_rank: bool,
+                                async_group=None):
     """Save ``state_dict`` for ``step``. Failures are logged, not raised, so a
-    single bad rank does not abort the whole run."""
+    single bad rank does not abort the whole run. With ``async_group`` (a gloo group) the
+    state is staged to CPU and written in the background; returns that write's future."""
     checkpoint_dir = _checkpoint_dir(output_dir, step)
     try:
-        logger.info(f"checkpointing at {checkpoint_dir}")
+        logger.info(f"checkpointing at {checkpoint_dir}{' (async)' if async_group is not None else ''}")
+        if async_group is not None:
+            return torch.distributed.checkpoint.async_save(
+                state_dict=state_dict, checkpoint_id=checkpoint_dir, process_group=async_group)
         torch.distributed.checkpoint.save(
             state_dict=state_dict,
             checkpoint_id=checkpoint_dir,

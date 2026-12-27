@@ -48,6 +48,8 @@ def convert(ckpt_dir: Path, base: Path, out: Path, dtype: torch.dtype = torch.bf
         if f.is_file() and f.suffix != ".safetensors" and f.name not in (
                 "model.safetensors.index.json", STAMP, "SOURCE_CHECKPOINT"):
             shutil.copy2(f, out / f.name)
+        elif f.is_dir():  # e.g. image_processor/ (processor_config.json points into it), examples/
+            shutil.copytree(f, out / f.name, dirs_exist_ok=True)
     total = save_sharded(hf_sd, out)
     stamp_export(str(ckpt_dir), str(out))  # elliot_run.json: run + step, travels with copies of the export
     print(f"wrote {len(hf_sd)} tensors, {total / 2**30:.2f} GiB -> {out}")

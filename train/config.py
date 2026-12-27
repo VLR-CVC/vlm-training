@@ -179,6 +179,9 @@ class Training:
 
     # "will checkpoint each `save_steps`"
     save_steps: int = 1000
+    # dcp.async_save: stage the state to CPU, write it in a background thread (gloo group) while
+    # training goes on. The next save, and the end of the run, wait for the previous write.
+    async_checkpoint: bool = False
 
     lr_llm: float = 2e-6
     lr_mlp: float = 1e-5

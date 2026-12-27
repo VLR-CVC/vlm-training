@@ -416,11 +416,35 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             self.model, self.training_args, self.parallel_dims, self.moe_stats, log=self.if_log_rank())
         return self.optimizer, self.scheduler
 
+    def _wait_checkpoint(self):
+        """Block until the previous async save has been written (no-op otherwise)."""
+        fut = getattr(self, "_ckpt_future", None)
+        if fut is None:
+            return
+        t = time.perf_counter()
+        try:
+            fut.result()
+        except Exception as e:
+            logger.info(f"rank {self.rank()}: async checkpoint at step {self._ckpt_future_step} failed: {e!r}")
+        else:
+            if self.if_log_rank():
+                logger.info(f"async checkpoint at step {self._ckpt_future_step} written "
+                            f"(waited {time.perf_counter() - t:.1f}s)")
+                self._manifest(manifest.checkpoint, self.training_args.output_dir, self._ckpt_future_step,
+                               save_s=round(self._ckpt_time, 1))
+        self._ckpt_future = None
+
     def save_checkpoint(self):
         # we reset the cache and create new allocators
         torch.cuda.synchronize()
         t_save = time.perf_counter()
         torch.cuda.empty_cache()
+        self._wait_checkpoint()  # one write in flight at most; staging reuses no buffers
+        async_group = None
+        if self.training_args.async_checkpoint:
+            if getattr(self, "_ckpt_group", None) is None:
+                self._ckpt_group = torch.distributed.new_group(backend="gloo")
+            async_group = self._ckpt_group
 
         state_dict = {
             "model": self.model,
@@ -430,14 +454,8 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             "optimizer": self.optimizer,
             "scheduler": self.scheduler,
         }
-        save_distributed_checkpoint(
-            self.training_args.output_dir,
-            self.global_step,
-            state_dict,
-            self.rank(),
-            self.if_log_rank(),
-        )
-
+        # loader state first: async staging pins 20+ GB of host memory and starved energon's
+        # pin-memory worker past its 60 s request timeout (mini-S3, step 500)
         if self.data_args.save_dataloader_state:
             save_dataloader_state(
                 self.training_args.output_dir,
@@ -447,13 +465,24 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
                 self.is_data_leader,
                 self.if_log_rank(),
             )
+        fut = save_distributed_checkpoint(
+            self.training_args.output_dir,
+            self.global_step,
+            state_dict,
+            self.rank(),
+            self.if_log_rank(),
+            async_group=async_group,
+        )
+        if async_group is not None:
+            self._ckpt_future, self._ckpt_future_step = fut, self.global_step
+
 
         # keep the save out of the next step's tok/s / MFU; logged as perf/checkpoint_time_s
         save_time = time.perf_counter() - t_save
         self.time_last_log += save_time
         self._ckpt_time = save_time
         self._ckpt_time_total += save_time
-        if self.if_log_rank():
+        if self.if_log_rank() and async_group is None:  # async: recorded once written (_wait_checkpoint)
             self._manifest(manifest.checkpoint, self.training_args.output_dir, self.global_step,
                            save_s=round(save_time, 1))
 
@@ -778,6 +807,7 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
             logger.info("saving final checkpoint...")
 
         self.save_checkpoint()
+        self._wait_checkpoint()  # the final save must be on disk before the process exits
 
         # make sure every rank has finished writing before tearing down NCCL
         torch.distributed.barrier()
