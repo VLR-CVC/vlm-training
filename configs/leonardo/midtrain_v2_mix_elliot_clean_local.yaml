@@ -1,0 +1,36 @@
+# Same as midtrain_v2_mix_elliot_clean.yaml, but wordnet / evalcap / wikicap read our copies of hwang004's parquets
+# (elliot_data/upstream/hwang004, via the same-length symlink root tockierp/data/), so S2 no longer depends on hwang004's scratch.
+# processed_local/ = those 3 manifests with /userexternal/hwang004/data/ byte-replaced by /userexternal/tockierp/data/ (2026-12-27).
+# Decontaminated copy of midtrain_v2_mix_elliot.yaml: manifests from clean_v12 (eval blacklist: sha exact or
+# dHash<=2 & pHash<=2 vs 31 benchmarks incl. PerceptionBench, plus whole IDL docs of DocVQA_val). Parquets unchanged.
+# Built by code_snapshots/contam_leo_20261224e clean_splits.py into /leonardo_scratch/large/userexternal/tockierp/elliot_data/clean_v12.
+# Weights = kept sample counts from clean_v12/clean_summary.json (Leonardo, 2026-12-24; S2 drops 6,103 entries).
+# ElliotVL v1.2 stage-2 midtrain mix with their answer format, for the v1.2 reproduction
+# (configs/leonardo/elliot/repro_s2_*.toml). Same paths and weights as midtrain_v2_mix.yaml;
+# assistant_think_mode as their manifests: none for idl / vora (no think block in the answer),
+# empty_if_missing for the pool_qa caption sources (wordnet, evalcap, wikicap).
+__module__: megatron.energon
+__class__: MetadatasetV2
+splits:
+  train:
+    blend:
+      - path: /leonardo_scratch/large/userexternal/tockierp/elliot_data/clean_v12/data/processed/mt_idl_wds
+        weight: 19125898
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref}
+      - path: /leonardo_scratch/large/userexternal/tockierp/elliot_data/clean_v12/data/processed/elliot_manifest_vora_full
+        weight: 28999124
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref}
+      - path: /leonardo_scratch/large/userexternal/tockierp/elliot_data/clean_v12/data/processed_local/mt_wordnetcap_wds
+        weight: 5346948
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref, assistant_think_mode: empty_if_missing}
+      - path: /leonardo_scratch/large/userexternal/tockierp/elliot_data/clean_v12/data/processed_local/mt_evalcap_wds
+        weight: 1729123
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref, assistant_think_mode: empty_if_missing}
+      - path: /leonardo_scratch/large/userexternal/tockierp/elliot_data/clean_v12/data/processed_local/mt_wikicap_wds
+        weight: 963916
+        dataset_config: /leonardo_scratch/fast/EUHPC_E07_125/ockier1/qwen4-9b/configs/leonardo/energon/parquet_ref.yaml
+        subflavors: {type_dataset: parquet_ref, assistant_think_mode: empty_if_missing}
