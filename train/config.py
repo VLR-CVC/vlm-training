@@ -181,6 +181,8 @@ class Training:
     save_steps: int = 1000
     # dcp.async_save: stage the state to CPU, write it in a background thread (gloo group) while
     # training goes on. The next save, and the end of the run, wait for the previous write.
+    # Workstation runs only: the staged copy (~6 GB host memory per rank on a 2B model, pinned) risks
+    # host OOM on HPC nodes; keep it off there.
     async_checkpoint: bool = False
 
     lr_llm: float = 2e-6

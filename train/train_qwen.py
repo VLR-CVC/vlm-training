@@ -206,6 +206,9 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
         watchdog = dict(
             watchdog_initial_timeout_seconds=600,
             watchdog_timeout_seconds=300,
+            # save_state waits on the pin-memory worker; energon's 60 s default was hit at saves
+            # while another rank's async checkpoint was pinning 20+ GB of host memory
+            worker_request_timeout=600,
         )
         if self.data_args.save_dataloader_state:
             self.data_loader = get_savable_loader(ds, **watchdog)
@@ -465,6 +468,8 @@ class Trainer(TrainLogging, torch.distributed.checkpoint.stateful.Stateful):
                 self.is_data_leader,
                 self.if_log_rank(),
             )
+        if async_group is not None:  # no rank starts staging (pinning host memory) while one still saves its loader
+            torch.distributed.barrier()
         fut = save_distributed_checkpoint(
             self.training_args.output_dir,
             self.global_step,
